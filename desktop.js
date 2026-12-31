@@ -18,7 +18,9 @@ function startBackend() {
       ? path.join(process.resourcesPath, "models", "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17")
       : path.join(root, "models", "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17");
     const dataDir = packaged ? path.join(app.getPath("userData"), "data") : path.join(root, "data");
-    const serverPath = path.join(app.getAppPath(), "server.js");
+    const appRoot = app.getAppPath();
+    const serverRoot = packaged ? path.join(process.resourcesPath, "app.asar.unpacked") : appRoot;
+    const serverPath = path.join(serverRoot, "server.js");
     let output = "";
     let settled = false;
     const timeout = setTimeout(() => finish(new Error("Sightline's local service did not start in time.")), 30000);
@@ -30,13 +32,13 @@ function startBackend() {
       else resolve(port);
     }
     backend = spawn(process.execPath, [serverPath], {
-      cwd: app.getAppPath(),
+      cwd: serverRoot,
       windowsHide: true,
       env: {
         ...process.env,
         ELECTRON_RUN_AS_NODE: "1",
         PORT: "0",
-        SIGHTLINE_APP_ROOT: app.getAppPath(),
+        SIGHTLINE_APP_ROOT: appRoot,
         SHERPA_MODEL_DIR: modelDir,
         SIGHTLINE_DATA_DIR: dataDir,
       },

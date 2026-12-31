@@ -2,6 +2,8 @@
   "name": "sightline-live-assistant",
   "version": "1.0.0",
   "private": true,
+  "description": "A private local meeting and conversation copilot",
+  "author": "Sphiritheartist",
   "main": "desktop.js",
   "type": "module",
   "scripts": {
@@ -32,7 +34,11 @@
   "build": {
     "appId": "com.sphiritheartist.sightline",
     "productName": "Sightline",
-    "asar": false,
+    "asar": true,
+    "asarUnpack": [
+      "server.js",
+      "node_modules/**/*"
+    ],
     "directories": {
       "output": "release"
     },
@@ -48,10 +54,13 @@
     ],
     "extraResources": [
       {
-        "from": "models",
-        "to": "models",
+        "from": "models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17",
+        "to": "models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17",
         "filter": [
-          "**/*"
+          "tokens.txt",
+          "encoder-epoch-99-avg-1.int8.onnx",
+          "decoder-epoch-99-avg-1.onnx",
+          "joiner-epoch-99-avg-1.int8.onnx"
         ]
       }
     ],
