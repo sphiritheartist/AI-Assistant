@@ -12,7 +12,7 @@ const app = express();
 const server = createServer(app);
 const port = Number(process.env.PORT || 3000);
 const root = path.dirname(fileURLToPath(import.meta.url));
-const modelDir = process.env.SHERPA_MODEL_DIR || path.join(root, "models", "sherpa-onnx-streaming-zipformer-small-bilingual-zh-en-2023-02-16");
+const modelDir = process.env.SHERPA_MODEL_DIR || path.join(root, "models", "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17");
 const memoryPath = path.join(root, "data", "memories.json");
 const historyPath = path.join(root, "data", "conversation-history.jsonl");
 const model = process.env.OLLAMA_MODEL || "gemma3:4b";
@@ -27,9 +27,9 @@ try {
     featConfig: { sampleRate: 16000, featureDim: 80 },
     modelConfig: {
       transducer: {
-        encoder: path.join(modelDir, "encoder-epoch-99-avg-1.onnx"),
+        encoder: path.join(modelDir, "encoder-epoch-99-avg-1.int8.onnx"),
         decoder: path.join(modelDir, "decoder-epoch-99-avg-1.onnx"),
-        joiner: path.join(modelDir, "joiner-epoch-99-avg-1.onnx"),
+        joiner: path.join(modelDir, "joiner-epoch-99-avg-1.int8.onnx"),
       },
       tokens: path.join(modelDir, "tokens.txt"),
       numThreads: 2,
