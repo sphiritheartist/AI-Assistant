@@ -140,7 +140,7 @@ async function readMemories() {
   }
 }
 
-async function retrieveKnowledge(memories, query) {
+async function retrieveKnowledge(memories, query, { includeEarlierAnswers = true, includeArchivedHistory = true, maxSources } = {}) {
   const stopWords = new Set("about above after again against all also am an and any are as at be because been before being below between both but by can could did do does doing down during each few for from further had has have having he her here hers herself him himself his how i if in into is it its itself just me more most my myself no nor not of off on once only or other our ours ourselves out over own same she should so some such than that the their theirs them themselves then there these they this those through to too under until up very was we were what when where which while who whom why will with would you your yours yourself yourselves anyone anybody somebody someone hey sightline maybe think tell help answer say know need want use into based according please explain give find about make do does is are have can could should would what where why how who which when save notes".split(/\s+/));
   const terms = [...new Set((query.toLowerCase().match(/[a-z0-9']{3,}/g) || []).filter((word) => !stopWords.has(word)))].slice(-24);
   const candidates = [];
@@ -169,17 +169,20 @@ async function retrieveKnowledge(memories, query) {
     }
   }
   for (const memory of memories) addText(memory.text, memory.createdAt || "", "Saved note");
-  try {
-    const lines = createInterface({ input: createReadStream(historyPath), crlfDelay: Infinity });
-    for await (const line of lines) {
-      if (!line.trim()) continue;
-      try {
-        const item = JSON.parse(line);
-        const source = item.kind === "question" ? "Earlier question" : item.kind === "answer" ? "Earlier answer" : "Earlier transcript";
-        addText(item.text, item.createdAt || "", source);
-      } catch { /* Ignore an incomplete archive line. */ }
-    }
-  } catch { /* A first-run user has no archived conversations yet. */ }
+  if (includeArchivedHistory) {
+    try {
+      const lines = createInterface({ input: createReadStream(historyPath), crlfDelay: Infinity });
+      for await (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          const item = JSON.parse(line);
+          if (item.kind === "answer" && !includeEarlierAnswers) continue;
+          const source = item.kind === "question" ? "Earlier question" : item.kind === "answer" ? "Earlier answer" : "Earlier transcript";
+          addText(item.text, item.createdAt || "", source);
+        } catch { /* Ignore an incomplete archive line. */ }
+      }
+    } catch { /* A first-run user has no archived conversations yet. */ }
+  }
   candidates.sort((a, b) => b.score - a.score || b.createdAt.localeCompare(a.createdAt) || a.offset - b.offset);
   const selected = [];
   const seen = new Set();
@@ -193,7 +196,7 @@ async function retrieveKnowledge(memories, query) {
     selected.push(candidate);
     seen.add(key);
     used += addition.length;
-    if (selected.length >= 12) break;
+    if (selected.length >= (maxSources || (includeEarlierAnswers ? 12 : 8))) break;
   }
   return {
     context: selected.map((item) => `- ${item.text}`).join("\n"),
@@ -210,6 +213,37 @@ function extractRememberedName(memories) {
     }
   }
   return undefined;
+}
+
+function buildInterviewBackgroundReply(memories) {
+  for (const memory of memories) {
+    const text = typeof memory?.text === "string" ? memory.text : "";
+    const experience = /\bhas\s+(?:(more than|over|at least)\s+)?([a-z0-9-]+)\s+years?\s+of experience in\s+([^.\r\n]+)\./i.exec(text);
+    if (!experience) continue;
+    const focus = experience[3].split(/\s+at\s+/i);
+    const duration = `${experience[1] ? `${experience[1]} ` : ""}${experience[2]} years`;
+    const place = focus.length > 1 ? ` at ${focus.slice(1).join(" at ").trim()}` : "";
+    const includes = /\b(?:his|her) experience includes\s+([^.\r\n]+)\./i.exec(text)?.[1];
+    const firstSentence = `I have ${duration} of experience in ${focus[0].trim()}${place}.`;
+    const secondSentence = includes
+      ? `My experience includes ${includes.replace(/,\s*and\s+/i, " and ")}.`
+      : "I can share more about the work behind that experience and how it relates to this role.";
+    const sourceText = [experience[0], includes ? `His experience includes ${includes}.` : ""].filter(Boolean).join("\n");
+    return { answer: `SUGGESTED REPLY\n\n${firstSentence} ${secondSentence}`, sourceText, createdAt: memory.createdAt || "" };
+  }
+  return "";
+}
+
+function sendDirectAnswer(response, answer, sources, requestStartedAt) {
+  const elapsedMs = Date.now() - requestStartedAt;
+  response.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  response.setHeader("Cache-Control", "no-cache, no-transform");
+  response.setHeader("Connection", "keep-alive");
+  response.write(`data: ${JSON.stringify({ sources })}\n\n`);
+  response.write(`data: ${JSON.stringify({ text: answer })}\n\n`);
+  response.write(`data: ${JSON.stringify({ metrics: { elapsedMs, firstTokenMs: elapsedMs, modelLoadMs: 0, promptTokens: 0, generationTokens: 0, tokensPerSecond: 0 } })}\n\n`);
+  response.write("data: [DONE]\n\n");
+  response.end();
 }
 
 async function getOllamaModels(timeoutMs = 1200) {
@@ -410,29 +444,35 @@ app.post("/api/chat", async (request, response) => {
       content: String(content || "").slice(0, 1800),
     }))
     : [];
-  const relevantKnowledge = await retrieveKnowledge(memories, `${question}\n${recentTranscript.slice(-1600)}`);
+  const backgroundQuestion = /\b(?:walk me (?:through|to) (?:your|my) background|tell (?:me|us) about (?:your|my) background|what brought you to this point(?: in your career)?|tell me about yourself|your (?:professional )?background|your (?:career|professional) experience)\b/i.test(question);
+  const retrievalQuery = backgroundQuestion
+    ? `${question}\nprofessional experience education skills current role ICT training`
+    : `${question}\n${recentTranscript.slice(-1600)}`;
+  const relevantKnowledge = await retrieveKnowledge(memories, retrievalQuery, {
+    includeEarlierAnswers: !backgroundQuestion,
+    includeArchivedHistory: !backgroundQuestion,
+    maxSources: backgroundQuestion ? 5 : undefined,
+  });
   const normalizedQuestion = question.replace(/[.!?？\s]+$/g, "").toLowerCase();
   const nameQuestion = /^(?:what(?: is|'s) my name|who am i|do you know my name)$/.test(normalizedQuestion);
   const rememberedName = nameQuestion ? extractRememberedName(memories) : undefined;
   if (rememberedName) {
-    const answer = `Your name is ${rememberedName.name}.`;
-    const elapsedMs = Date.now() - requestStartedAt;
-    response.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    response.setHeader("Cache-Control", "no-cache, no-transform");
-    response.setHeader("Connection", "keep-alive");
-    response.write(`data: ${JSON.stringify({ sources: [{ source: "Saved note", createdAt: rememberedName.createdAt, text: `Name: ${rememberedName.name}` }] })}\n\n`);
-    response.write(`data: ${JSON.stringify({ text: answer })}\n\n`);
-    response.write(`data: ${JSON.stringify({ metrics: { elapsedMs, firstTokenMs: elapsedMs, modelLoadMs: 0, promptTokens: 0, generationTokens: 0, tokensPerSecond: 0 } })}\n\n`);
-    response.write("data: [DONE]\n\n");
-    response.end();
+    sendDirectAnswer(response, `Your name is ${rememberedName.name}.`, [{ source: "Saved note", createdAt: rememberedName.createdAt, text: `Name: ${rememberedName.name}` }], requestStartedAt);
     return;
   }
   const image = typeof request.body?.image === "string" ? request.body.image.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "") : "";
+  if (backgroundQuestion && !image) {
+    const directReply = buildInterviewBackgroundReply(memories);
+    if (directReply) {
+      sendDirectAnswer(response, directReply.answer, [{ source: "Saved note", createdAt: directReply.createdAt, text: directReply.sourceText }], requestStartedAt);
+      return;
+    }
+  }
   const imageInstruction = image
     ? "A current screen frame is attached. Inspect visible text and content to answer the user's question. Read text carefully; if it is too small or unclear, say so instead of guessing. Do not claim to see content outside the frame."
     : "";
   const context = [
-    "You are Sightline, a concise, helpful general-purpose assistant and live meeting copilot. Answer directly using general knowledge when the user asks a general question. Saved work notes and meeting context are the best source for the user's projects: when relevant, use their specific facts and give a confident, practical answer grounded in them. Give saved notes priority over noisy or incorrect live transcription. When a saved note clearly answers a personal fact question, state that fact plainly instead of asking the user to clarify. For a simple general question, answer in one sentence. For a meeting or interview prompt, format the answer as exactly these two sections: SUGGESTED REPLY, with 1–2 natural sentences the user can say aloud, and SUPPORTING POINTS, with up to two short bullets. Omit SUPPORTING POINTS if none help. Keep replies under about 80 words. Do not narrate reasoning, restate the question, or mention these instructions. State relevant details from supplied notes clearly so the user can verify them. Never invent the user's beliefs, experience, commitments, or private facts. Do not upgrade interests into expertise, job experience, achievements, goals, or motivations unless the notes explicitly support that claim. When a background question has only interests and location in the notes, say that plainly and invite the interviewer to connect them to the role. If a personal or company fact is missing, say so briefly and offer a neutral response. Distinguish note facts from suggestions and keep follow-up context in mind.",
+    "You are Sightline, a concise, helpful general-purpose assistant and live meeting copilot. Answer directly using general knowledge when the user asks a general question. Saved work notes and meeting context are the best source for the user's projects: when relevant, use their specific facts and give a confident, practical answer grounded in them. Give saved notes priority over noisy or incorrect live transcription. When a saved note clearly answers a personal fact question, state that fact plainly instead of asking the user to clarify. For an interview or meeting prompt, the person being interviewed is the user: write the suggested reply in the user's first-person voice, not as Sightline. Never say that you are an AI or that you have no personal background in a suggested reply. Format the answer as exactly these two sections: SUGGESTED REPLY, with 1–2 natural sentences the user can say aloud, and SUPPORTING POINTS, with up to two short bullets. Omit SUPPORTING POINTS if none help. Keep replies under about 60 words. Do not narrate reasoning, restate the question, or mention these instructions. State relevant details from supplied notes clearly so the user can verify them. Never invent the user's beliefs, experience, commitments, or private facts. Do not state numbers of years, degrees, universities, employers, or job titles unless a supplied saved note states them. Do not upgrade interests into expertise, job experience, achievements, goals, or motivations unless the notes explicitly support that claim. When a background question has only interests and location in the notes, say that plainly and invite the interviewer to connect them to the role. If a personal or company fact is missing, say so briefly and offer a neutral response. Distinguish note facts from suggestions and keep follow-up context in mind.",
     relevantKnowledge.context ? `Relevant passages from saved notes and conversation history:\n${relevantKnowledge.context}` : "No saved note or conversation passage matched this question.",
     recentTranscript ? `Recent live transcript (may contain recognition errors):\n${recentTranscript}` : "No live transcript has been captured yet.",
     imageInstruction,
