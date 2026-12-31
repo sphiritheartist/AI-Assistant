@@ -4,6 +4,7 @@ import sherpaOnnx from "sherpa-onnx-node";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -13,10 +14,12 @@ const app = express();
 const server = createServer(app);
 const port = Number(process.env.PORT || 3000);
 const root = process.env.SIGHTLINE_APP_ROOT || path.dirname(fileURLToPath(import.meta.url));
-const modelDir = process.env.SHERPA_MODEL_DIR || path.join(root, "models", "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17");
+const modelDir = process.env.SHERPA_MODEL_DIR || path.join(root, "models", "sherpa-onnx-streaming-zipformer-en-2023-06-21");
 const dataDir = process.env.SIGHTLINE_DATA_DIR || path.join(root, "data");
 const memoryPath = path.join(dataDir, "memories.json");
 const historyPath = path.join(dataDir, "conversation-history.jsonl");
+const voiceProfilePath = path.join(dataDir, "voice-profile.json");
+const speakerModelPath = process.env.SHERPA_SPEAKER_MODEL_PATH || path.join(root, "models", "speaker", "nemo_en_titanet_small.onnx");
 const model = process.env.OLLAMA_MODEL || "qwen2.5:1.5b";
 const visionModel = process.env.OLLAMA_VISION_MODEL || "gemma3:4b";
 const { OnlineRecognizer } = sherpaOnnx;
@@ -31,13 +34,15 @@ let warmupAttempted = false;
 let ollamaStartAttempted = false;
 let ollamaProcess;
 let ollamaStartError = "";
+let speakerExtractor;
+let speakerManager;
 try {
   recognizer = new OnlineRecognizer({
     featConfig: { sampleRate: 16000, featureDim: 80 },
     modelConfig: {
       transducer: {
         encoder: path.join(modelDir, "encoder-epoch-99-avg-1.int8.onnx"),
-        decoder: path.join(modelDir, "decoder-epoch-99-avg-1.onnx"),
+        decoder: path.join(modelDir, "decoder-epoch-99-avg-1.int8.onnx"),
         joiner: path.join(modelDir, "joiner-epoch-99-avg-1.int8.onnx"),
       },
       tokens: path.join(modelDir, "tokens.txt"),
@@ -52,6 +57,48 @@ try {
   console.log("Loaded local streaming speech model");
 } catch (error) {
   console.warn("Speech model unavailable. Run setup-model.ps1.", error.message);
+}
+
+try {
+  if (existsSync(speakerModelPath)) {
+    speakerExtractor = new sherpaOnnx.SpeakerEmbeddingExtractor({ model: speakerModelPath, numThreads: 1, provider: "cpu" });
+    speakerManager = new sherpaOnnx.SpeakerEmbeddingManager(speakerExtractor.dim);
+    if (existsSync(voiceProfilePath)) {
+      try {
+        const profile = JSON.parse(readFileSync(voiceProfilePath, "utf8"));
+        const embedding = Float32Array.from(profile.embedding || []);
+        if (embedding.length === speakerExtractor.dim) speakerManager.add({ name: "you", v: embedding });
+      } catch { console.warn("Ignoring an unreadable local voice profile."); }
+    }
+    console.log("Loaded local speaker recognition model");
+  }
+} catch (error) {
+  speakerExtractor = undefined;
+  speakerManager = undefined;
+  console.warn("Speaker recognition unavailable. Run setup-model.ps1.", error.message);
+}
+
+function createSpeakerEmbedding(samples) {
+  const stream = speakerExtractor.createStream();
+  stream.acceptWaveform({ samples, sampleRate: 16000 });
+  stream.inputFinished();
+  return speakerExtractor.compute(stream);
+}
+
+function identifySpeaker(chunks, sampleCount) {
+  if (!speakerExtractor || !speakerManager?.contains("you") || sampleCount < 32000) return "unknown";
+  try {
+    const samples = new Float32Array(sampleCount);
+    let offset = 0;
+    for (const chunk of chunks) {
+      samples.set(chunk, offset);
+      offset += chunk.length;
+    }
+    const embedding = createSpeakerEmbedding(samples);
+    return speakerManager.verify({ name: "you", v: embedding, threshold: 0.5 }) ? "you" : "other";
+  } catch {
+    return "unknown";
+  }
 }
 
 async function readMemories() {
@@ -174,7 +221,38 @@ app.get("/api/status", async (_request, response) => {
       body: JSON.stringify({ model, prompt: "", stream: false, keep_alive: "30m", options: { num_ctx: 4096, num_predict: 1 } }),
     }).then((result) => { modelWarm = result.ok; }).catch(() => {}).finally(() => { modelWarmup = undefined; });
   }
-  response.json({ speech: Boolean(recognizer), ollama, ollamaStarting: !ollama && Boolean(ollamaProcess), ollamaStartError, modelLoaded, visionModelLoaded, warming: Boolean(modelWarmup), model, visionModel });
+  response.json({ speech: Boolean(recognizer), speakerRecognition: Boolean(speakerExtractor), speakerEnrolled: Boolean(speakerManager?.contains("you")), ollama, ollamaStarting: !ollama && Boolean(ollamaProcess), ollamaStartError, modelLoaded, visionModelLoaded, warming: Boolean(modelWarmup), model, visionModel });
+});
+app.get("/api/voice/status", (_request, response) => {
+  response.json({ available: Boolean(speakerExtractor), enrolled: Boolean(speakerManager?.contains("you")) });
+});
+
+app.post("/api/voice/enroll", async (request, response) => {
+  if (!speakerExtractor || !speakerManager) return response.status(503).json({ error: "The local speaker model is missing. Run setup-model.ps1 and restart Sightline." });
+  const rawSamples = request.body?.samples;
+  if (!Array.isArray(rawSamples) || rawSamples.length < 48000 || rawSamples.length > 256000) return response.status(400).json({ error: "Record at least 3 seconds of your voice and try again." });
+  if (!rawSamples.every((sample) => Number.isFinite(sample))) return response.status(400).json({ error: "The voice sample contained invalid audio." });
+  const samples = Float32Array.from(rawSamples, (sample) => Math.max(-1, Math.min(1, sample)));
+  let energy = 0;
+  for (const sample of samples) energy += sample * sample;
+  if (Math.sqrt(energy / samples.length) < 0.004) return response.status(422).json({ error: "I barely heard your voice. Move closer to the microphone and speak clearly during enrollment." });
+  try {
+    const embedding = createSpeakerEmbedding(samples);
+    if (embedding.length !== speakerExtractor.dim) return response.status(422).json({ error: "Could not create a voice profile from that sample. Try again and speak continuously." });
+    speakerManager.remove("you");
+    if (!speakerManager.add({ name: "you", v: embedding })) return response.status(500).json({ error: "Could not save the local voice profile." });
+    await fs.mkdir(dataDir, { recursive: true });
+    await fs.writeFile(voiceProfilePath, JSON.stringify({ embedding: Array.from(embedding), createdAt: new Date().toISOString() }), "utf8");
+    response.status(201).json({ enrolled: true });
+  } catch {
+    response.status(500).json({ error: "Could not enroll this voice sample. Try recording again." });
+  }
+});
+
+app.delete("/api/voice/profile", async (_request, response) => {
+  speakerManager?.remove("you");
+  try { await fs.unlink(voiceProfilePath); } catch { /* No profile to remove. */ }
+  response.json({ enrolled: false });
 });
 
 app.get("/api/memory", async (_request, response) => {
@@ -367,11 +445,17 @@ server.on("upgrade", (request, socket, head) => {
 });
 wss.on("connection", (ws) => {
   const stream = recognizer.createStream();
+  let utteranceChunks = [];
+  let utteranceSampleCount = 0;
   ws.send(JSON.stringify({ type: "ready" }));
   ws.on("message", (data, isBinary) => {
     if (!isBinary) {
       try {
-        if (JSON.parse(data.toString()).type === "reset") recognizer.reset(stream);
+        if (JSON.parse(data.toString()).type === "reset") {
+          recognizer.reset(stream);
+          utteranceChunks = [];
+          utteranceSampleCount = 0;
+        }
       } catch { /* Ignore unsupported control events. */ }
       return;
     }
@@ -379,10 +463,23 @@ wss.on("connection", (ws) => {
     if (bytes.byteLength % 4) return;
     const samples = new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
     stream.acceptWaveform({ samples, sampleRate: 16000 });
+    if (speakerManager?.contains("you")) {
+      utteranceChunks.push(samples);
+      utteranceSampleCount += samples.length;
+    }
     while (recognizer.isReady(stream)) recognizer.decode(stream);
     const result = recognizer.getResult(stream);
-    if (result.text) ws.send(JSON.stringify({ type: recognizer.isEndpoint(stream) ? "final" : "partial", text: result.text }));
-    if (recognizer.isEndpoint(stream)) recognizer.reset(stream);
+    const endpoint = recognizer.isEndpoint(stream);
+    if (result.text) {
+      const message = { type: endpoint ? "final" : "partial", text: result.text };
+      if (endpoint && utteranceSampleCount) message.speaker = identifySpeaker(utteranceChunks, utteranceSampleCount);
+      ws.send(JSON.stringify(message));
+    }
+    if (endpoint) {
+      recognizer.reset(stream);
+      utteranceChunks = [];
+      utteranceSampleCount = 0;
+    }
   });
 });
 

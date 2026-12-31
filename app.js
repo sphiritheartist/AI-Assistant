@@ -22,6 +22,9 @@ const memoryList = document.querySelector("#memoryList");
 const memoryCount = document.querySelector("#memoryCount");
 const knowledgeForm = document.querySelector("#knowledgeForm");
 const knowledgeInput = document.querySelector("#knowledgeInput");
+const voiceEnrollButton = document.querySelector("#voiceEnrollButton");
+const voiceForgetButton = document.querySelector("#voiceForgetButton");
+const voiceStatus = document.querySelector("#voiceStatus");
 
 let socket;
 let microphone;
@@ -38,6 +41,8 @@ let history = [];
 let thinking = false;
 let answerQueue = Promise.resolve();
 let assistantSpeaking = false;
+let pendingMeetingQuestionUntil = 0;
+let answeringMeetingUntil = 0;
 responseMode.value = localStorage.getItem("sightline-response-mode") === "text" ? "text" : "both";
 responseMode.addEventListener("change", () => {
   localStorage.setItem("sightline-response-mode", responseMode.value);
@@ -163,7 +168,7 @@ function onAudio(data) {
     statusText.textContent = "Listening · local models";
     statusOrb.classList.add("active");
     assistantMood.textContent = "Keeping up with the conversation";
-    listeningText.textContent = "Detected questions are answered automatically. Transcript stays local.";
+    listeningText.textContent = "Listening to nearby voices and computer audio. Enroll your voice to reduce false question triggers.";
     liveChip.classList.add("visible");
     soundBars.classList.add("active");
     cameraButton.disabled = false;
@@ -183,7 +188,13 @@ function onAudio(data) {
     if (!text) return;
     liveTranscript = `${liveTranscript} ${text}`.trim().slice(-12000);
     appendHistory("transcript", text);
-    addMessage(text, "user", true);
+    const transcript = addMessage(text, "user", true);
+    if (data.speaker === "you" || data.speaker === "other") {
+      const label = document.createElement("span");
+      label.className = "speaker-label";
+      label.textContent = data.speaker === "you" ? "You" : "Other speaker";
+      transcript.parentElement.insertBefore(label, transcript);
+    }
     const query = text.replace(/^(?:hey\s+)?sightline[,:\s-]*/i, "").trim();
     if (/^(?:hey\s+)?sightline\b/i.test(text) && /^remember\b/i.test(query)) {
       const note = query.replace(/^remember\b[,:\s-]*/i, "").trim();
@@ -193,9 +204,21 @@ function onAudio(data) {
         });
       }
     } else if (query && /^(?:hey\s+)?sightline\b/i.test(text)) {
+      pendingMeetingQuestionUntil = 0;
+      answeringMeetingUntil = 0;
       queueAnswer(query, false);
-    } else if (soundsLikeQuestion(text)) {
-      queueAnswer(text, false);
+    } else {
+      const now = Date.now();
+      if (data.speaker === "other" && soundsLikeQuestion(text)) pendingMeetingQuestionUntil = now + 45000;
+      const userAnswering = data.speaker === "you" && now < pendingMeetingQuestionUntil;
+      if (userAnswering) {
+        pendingMeetingQuestionUntil = 0;
+        answeringMeetingUntil = now + 15000;
+      } else if (data.speaker === "you" && now < answeringMeetingUntil) {
+        // Keep the rest of the user's answer from being treated as a follow-up question.
+      } else if (soundsLikeQuestion(text)) {
+        queueAnswer(text, false);
+      }
     }
   }
   if (data.type === "error") showError(data.message || "Local transcription stopped.");
@@ -445,8 +468,98 @@ async function checkStatus() {
   } catch { statusText.textContent = "Local server unavailable"; }
 }
 
+async function enrollVoice() {
+  if (microphone) {
+    showError("Stop listening before enrolling your voice.");
+    return;
+  }
+  voiceEnrollButton.disabled = true;
+  voiceForgetButton.disabled = true;
+  errorBanner.hidden = true;
+  let enrollmentMicrophone;
+  let enrollmentContext;
+  let enrollmentProcessor;
+  let enrollmentGain;
+  try {
+    enrollmentMicrophone = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true }, video: false });
+    enrollmentContext = new AudioContext();
+    await enrollmentContext.resume();
+    const source = enrollmentContext.createMediaStreamSource(enrollmentMicrophone);
+    enrollmentProcessor = enrollmentContext.createScriptProcessor(4096, 1, 1);
+    enrollmentGain = enrollmentContext.createGain();
+    enrollmentGain.gain.value = 0;
+    const chunks = [];
+    let sampleCount = 0;
+    enrollmentProcessor.onaudioprocess = (event) => {
+      const samples = resample(event.inputBuffer.getChannelData(0), enrollmentContext.sampleRate, 16000);
+      chunks.push(samples);
+      sampleCount += samples.length;
+    };
+    source.connect(enrollmentProcessor);
+    enrollmentProcessor.connect(enrollmentGain);
+    enrollmentGain.connect(enrollmentContext.destination);
+    voiceStatus.textContent = "Speak naturally for 8 seconds…";
+    await new Promise((resolve) => setTimeout(resolve, 8000));
+    enrollmentProcessor.disconnect();
+    const samples = new Float32Array(sampleCount);
+    let offset = 0;
+    for (const chunk of chunks) {
+      samples.set(chunk, offset);
+      offset += chunk.length;
+    }
+    voiceStatus.textContent = "Creating your local voice profile…";
+    const response = await fetch("/api/voice/enroll", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ samples: Array.from(samples) }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not enroll your voice.");
+    voiceStatus.textContent = "Voice enrolled on this device.";
+    voiceEnrollButton.textContent = "Re-enroll my voice · 8 sec";
+    voiceForgetButton.hidden = false;
+  } catch (error) {
+    voiceStatus.textContent = "Voice recognition is not enrolled.";
+    voiceEnrollButton.textContent = "Enroll my voice · 8 sec";
+    showError(error.message || "Could not record the voice sample.");
+  } finally {
+    enrollmentProcessor?.disconnect();
+    enrollmentGain?.disconnect();
+    enrollmentMicrophone?.getTracks().forEach((track) => track.stop());
+    if (enrollmentContext && enrollmentContext.state !== "closed") await enrollmentContext.close();
+    voiceEnrollButton.disabled = false;
+    voiceForgetButton.disabled = false;
+  }
+}
+
+async function forgetVoice() {
+  try {
+    const response = await fetch("/api/voice/profile", { method: "DELETE" });
+    if (!response.ok) throw new Error("Could not remove the voice profile.");
+    voiceStatus.textContent = "Voice recognition is not enrolled.";
+    voiceForgetButton.hidden = true;
+    pendingMeetingQuestionUntil = 0;
+    answeringMeetingUntil = 0;
+  } catch (error) {
+    showError(error.message || "Could not remove the voice profile.");
+  }
+}
+
+async function refreshVoiceStatus() {
+  try {
+    const response = await fetch("/api/voice/status");
+    if (!response.ok) return;
+    const state = await response.json();
+    voiceEnrollButton.disabled = !state.available || Boolean(microphone);
+    voiceEnrollButton.textContent = state.enrolled ? "Re-enroll my voice · 8 sec" : "Enroll my voice · 8 sec";
+    voiceForgetButton.hidden = !state.enrolled;
+    voiceStatus.textContent = !state.available ? "Speaker model missing. Run setup-model.ps1." : state.enrolled ? "Voice enrolled on this device." : "Voice recognition is not enrolled.";
+  } catch { /* The speech setup status reports if the local server is unavailable. */ }
+}
+
 async function startListening() {
   startButton.disabled = true;
+  voiceEnrollButton.disabled = true;
   errorBanner.hidden = true;
   statusText.textContent = "Starting local listening…";
   try {
@@ -485,6 +598,7 @@ function stopListening() {
   soundBars.classList.remove("active");
   liveChip.classList.remove("visible");
   startButton.disabled = false;
+  voiceEnrollButton.disabled = false;
   stopButton.disabled = true;
   cameraButton.disabled = true;
   releaseCamera();
@@ -493,6 +607,8 @@ function stopListening() {
 startButton.addEventListener("click", startListening);
 stopButton.addEventListener("click", stopListening);
 cameraButton.addEventListener("click", toggleCamera);
+voiceEnrollButton.addEventListener("click", enrollVoice);
+voiceForgetButton.addEventListener("click", forgetVoice);
 askForm.addEventListener("submit", (event) => { event.preventDefault(); queueAnswer(askInput.value); });
 knowledgeForm.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -545,3 +661,4 @@ importFile.addEventListener("change", async () => {
 });
 void loadMemories();
 void checkStatus();
+void refreshVoiceStatus();

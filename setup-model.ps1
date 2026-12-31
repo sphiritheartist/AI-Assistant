@@ -1,34 +1,36 @@
 $ErrorActionPreference = "Stop"
 
-$modelName = "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17"
+$modelName = "sherpa-onnx-streaming-zipformer-en-2023-06-21"
 $modelsPath = Join-Path $PSScriptRoot "models"
 $modelPath = Join-Path $modelsPath $modelName
+$speakerModelPath = Join-Path $modelsPath "speaker\nemo_en_titanet_small.onnx"
 $archivePath = Join-Path $modelsPath "$modelName.$([guid]::NewGuid().ToString('N')).tar.bz2"
 $downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$modelName.tar.bz2"
-
-if ((Test-Path (Join-Path $modelPath "tokens.txt")) -and
-    (Test-Path (Join-Path $modelPath "encoder-epoch-99-avg-1.int8.onnx")) -and
-    (Test-Path (Join-Path $modelPath "decoder-epoch-99-avg-1.onnx")) -and
-    (Test-Path (Join-Path $modelPath "joiner-epoch-99-avg-1.int8.onnx"))) {
-  Write-Host "Speech model is already installed at $modelPath"
-  exit 0
-}
+$speakerDownloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx"
 
 New-Item -ItemType Directory -Path $modelsPath -Force | Out-Null
-Write-Host "Downloading the small local speech model..."
-Invoke-WebRequest -Uri $downloadUrl -OutFile $archivePath
-Write-Host "Extracting speech model..."
-tar -xf $archivePath -C $modelsPath
-$requiredFiles = @(
-  "tokens.txt",
-  "encoder-epoch-99-avg-1.int8.onnx",
-  "decoder-epoch-99-avg-1.onnx",
-  "joiner-epoch-99-avg-1.int8.onnx"
-)
-foreach ($file in $requiredFiles) {
-  if (-not (Test-Path (Join-Path $modelPath $file))) {
-    throw "Model extraction did not produce $file."
+if (-not ((Test-Path (Join-Path $modelPath "tokens.txt")) -and
+    (Test-Path (Join-Path $modelPath "encoder-epoch-99-avg-1.int8.onnx")) -and
+    (Test-Path (Join-Path $modelPath "decoder-epoch-99-avg-1.int8.onnx")) -and
+    (Test-Path (Join-Path $modelPath "joiner-epoch-99-avg-1.int8.onnx")))) {
+  Write-Host "Downloading the improved local streaming speech model..."
+  Invoke-WebRequest -Uri $downloadUrl -OutFile $archivePath
+  try {
+    Write-Host "Extracting speech model..."
+    tar -xf $archivePath -C $modelsPath
+  } finally {
+    Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
   }
 }
-Remove-Item -LiteralPath $archivePath
-Write-Host "Speech model is ready."
+
+$speakerDirectory = Split-Path -Parent $speakerModelPath
+New-Item -ItemType Directory -Path $speakerDirectory -Force | Out-Null
+if (-not (Test-Path $speakerModelPath)) {
+  Write-Host "Downloading the local speaker recognition model..."
+  Invoke-WebRequest -Uri $speakerDownloadUrl -OutFile $speakerModelPath
+}
+
+if (-not (Test-Path $speakerModelPath)) {
+  throw "Speaker model download did not produce $speakerModelPath."
+}
+Write-Host "Local speech and speaker models are ready."

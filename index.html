@@ -55,7 +55,7 @@
       <section class="conversation" aria-label="Conversation">
         <div class="conversation-head"><div class="assistant-avatar"><span class="brand-mark small"><i></i><i></i><i></i><i></i></span></div><div><strong>Sightline</strong><span id="assistantMood">Ready to help</span></div><span class="conversation-rule"></span><span class="live-chip" id="liveChip"><i></i> LIVE</span></div>
         <div class="conversation-body" id="conversationBody" aria-live="polite">
-          <div class="message assistant-message" id="welcomeMessage"><span class="message-mark">✳</span><p>Hi. I’ll answer questions I hear while listening. Add your background below so I can tailor my help.</p></div>
+          <div class="message assistant-message" id="welcomeMessage"><span class="message-mark">✳</span><p>Hi. I’ll answer questions I hear while listening. Enroll your voice below so I can tell your replies from other speakers.</p></div>
         </div>
         <div class="conversation-foot"><span class="sound-bars" id="soundBars"><i></i><i></i><i></i><i></i><i></i></span><span id="listeningText">Live audio stays on this device.</span><button class="memory-open" id="memoryOpen">Saved notes <span id="memoryCount">0</span></button></div>
         <form class="ask-form" id="askForm"><input id="askInput" autocomplete="off" placeholder="Ask a follow-up or ask what to say…" aria-label="Ask a follow-up question"><button type="submit" id="askButton">Ask <span>↗</span></button></form>
@@ -75,6 +75,12 @@
         <button class="control-button camera-button" id="cameraButton" disabled><span class="control-icon">⌖</span><span>Share camera</span></button>
         <button class="control-button stop-button" id="stopButton" disabled><span class="stop-square"></span><span>End</span></button>
       </div>
+      <div class="voice-tools">
+        <button type="button" class="voice-button" id="voiceEnrollButton">Enroll my voice · 8 sec</button>
+        <button type="button" class="voice-button" id="voiceForgetButton" hidden>Forget voice</button>
+        <span id="voiceStatus">Voice recognition is not enrolled.</span>
+      </div>
+      <p class="voice-privacy">Voice enrollment stays local. Sightline stores a voice profile, not the recording.</p>
       <div class="error-banner" id="errorBanner" role="alert" hidden></div>
       <p class="footnote">Your microphone starts only when you choose. <span>Saved notes stay in this app’s local data folder.</span></p>
     </section>
