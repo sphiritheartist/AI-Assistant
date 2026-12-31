@@ -61,7 +61,7 @@ async function retrieveKnowledge(memories, query) {
   const stopWords = new Set("about above after again against all also am an and any are as at be because been before being below between both but by can could did do does doing down during each few for from further had has have having he her here hers herself him himself his how i if in into is it its itself just me more most my myself no nor not of off on once only or other our ours ourselves out over own same she should so some such than that the their theirs them themselves then there these they this those through to too under until up very was we were what when where which while who whom why will with would you your yours yourself yourselves anyone anybody somebody someone hey sightline maybe think tell help answer say know need want use into based according please explain give find about make do does is are have can could should would what where why how who which when save notes".split(/\s+/));
   const terms = [...new Set((query.toLowerCase().match(/[a-z0-9']{3,}/g) || []).filter((word) => !stopWords.has(word)))].slice(-24);
   const candidates = [];
-  function addText(text, createdAt = "") {
+  function addText(text, createdAt = "", source = "Saved note") {
     text = String(text || "");
     const step = 520;
     const span = 700;
@@ -70,7 +70,7 @@ async function retrieveKnowledge(memories, query) {
       if (!chunk) continue;
       let score = 0;
       for (const term of terms) if (chunk.toLowerCase().includes(term)) score += 1;
-      const candidate = { text: chunk, score, createdAt, offset };
+      const candidate = { text: chunk, score, createdAt, offset, source };
       if (candidates.length < 80) candidates.push(candidate);
       else {
         let worstIndex = 0;
@@ -84,14 +84,15 @@ async function retrieveKnowledge(memories, query) {
       }
     }
   }
-  for (const memory of memories) addText(memory.text, memory.createdAt || "");
+  for (const memory of memories) addText(memory.text, memory.createdAt || "", "Saved note");
   try {
     const lines = createInterface({ input: createReadStream(historyPath), crlfDelay: Infinity });
     for await (const line of lines) {
       if (!line.trim()) continue;
       try {
         const item = JSON.parse(line);
-        addText(item.text, item.createdAt || "");
+        const source = item.kind === "question" ? "Earlier question" : item.kind === "answer" ? "Earlier answer" : "Earlier transcript";
+        addText(item.text, item.createdAt || "", source);
       } catch { /* Ignore an incomplete archive line. */ }
     }
   } catch { /* A first-run user has no archived conversations yet. */ }
@@ -110,7 +111,10 @@ async function retrieveKnowledge(memories, query) {
     used += addition.length;
     if (selected.length >= 12) break;
   }
-  return selected.join("\n");
+  return {
+    context: selected.map((item) => `- ${item.text}`).join("\n"),
+    sources: selected.map(({ text, createdAt, source }) => ({ text, createdAt, source })),
+  };
 }
 
 app.get("/api/status", async (_request, response) => {
@@ -207,7 +211,7 @@ app.post("/api/chat", async (request, response) => {
   const relevantKnowledge = await retrieveKnowledge(memories, `${question}\n${recentTranscript.slice(-1600)}`);
   const context = [
     "You are Sightline, a concise, helpful general-purpose assistant and live meeting copilot. Answer the user's question directly using your general knowledge and reasoning even when there are no saved notes or live transcript. Saved work notes and meeting context are the best source for the user's projects: when relevant, use their specific facts and give a confident, practical answer grounded in those notes. For live meeting questions or requests for input, quickly provide the likely answer, a few useful supporting points, and a short natural sentence the user could say. Use saved context only when relevant; never imply it is required. Never invent the user's beliefs, experience, commitments, or private facts. If personal context is missing, offer a neutral reply. Distinguish facts in the notes from your suggestions and keep follow-up context in mind.",
-    relevantKnowledge ? `Relevant passages from the user's saved knowledge:\n${relevantKnowledge}` : "No saved user notes yet.",
+    relevantKnowledge.context ? `Relevant passages from saved notes and conversation history:\n${relevantKnowledge.context}` : "No saved note or conversation passage matched this question.",
     recentTranscript ? `Recent live transcript (may contain recognition errors):\n${recentTranscript}` : "No live transcript has been captured yet.",
   ].join("\n\n");
   const image = typeof request.body?.image === "string" ? request.body.image.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "") : "";
@@ -229,6 +233,9 @@ app.post("/api/chat", async (request, response) => {
     response.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     response.setHeader("Cache-Control", "no-cache, no-transform");
     response.setHeader("Connection", "keep-alive");
+    const sources = [...relevantKnowledge.sources];
+    if (recentTranscript) sources.unshift({ source: "Recent live transcript", createdAt: "", text: recentTranscript.slice(-900) });
+    response.write(`data: ${JSON.stringify({ sources })}\n\n`);
     const reader = upstream.body.getReader();
     const decoder = new TextDecoder();
     let pending = "";

@@ -83,6 +83,35 @@ function addMessage(text, kind = "assistant", saveable = false) {
   return paragraph;
 }
 
+function addAnswerContext(answer, sources) {
+  const details = document.createElement("details");
+  details.className = "answer-context";
+  const summary = document.createElement("summary");
+  summary.textContent = `Context sent to model · ${sources.length}`;
+  details.append(summary);
+  if (sources.length) {
+    const list = document.createElement("div");
+    list.className = "answer-context-list";
+    for (const source of sources) {
+      const item = document.createElement("section");
+      const label = document.createElement("strong");
+      const date = source.createdAt ? new Date(source.createdAt).toLocaleDateString() : "";
+      label.textContent = date ? `${source.source} · ${date}` : source.source;
+      const excerpt = document.createElement("p");
+      excerpt.textContent = source.text;
+      item.append(label, excerpt);
+      list.append(item);
+    }
+    details.append(list);
+  } else {
+    const empty = document.createElement("p");
+    empty.className = "answer-context-empty";
+    empty.textContent = "No saved note or past conversation passage matched. This answer used the question and general knowledge.";
+    details.append(empty);
+  }
+  answer.parentElement.append(details);
+}
+
 function resample(input, fromRate, toRate) {
   if (fromRate === toRate) return new Float32Array(input);
   const ratio = fromRate / toRate;
@@ -265,6 +294,7 @@ async function askSightline(question, showQuestion = true) {
     const decoder = new TextDecoder();
     let pending = "";
     let fullAnswer = "";
+    let contextAdded = false;
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -277,6 +307,10 @@ async function askSightline(question, showQuestion = true) {
         const payload = line.slice(6);
         if (payload === "[DONE]") continue;
         const item = JSON.parse(payload);
+        if (Array.isArray(item.sources) && !contextAdded) {
+          addAnswerContext(answer, item.sources);
+          contextAdded = true;
+        }
         fullAnswer += item.text || "";
         answer.textContent = fullAnswer;
         conversationBody.scrollTop = conversationBody.scrollHeight;
