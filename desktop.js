@@ -1,0 +1,105 @@
+import { app, BrowserWindow, dialog, session } from "electron";
+import { spawn } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+let mainWindow;
+let backend;
+let backendPort;
+
+const hasInstanceLock = app.requestSingleInstanceLock();
+if (!hasInstanceLock) app.quit();
+
+function startBackend() {
+  return new Promise((resolve, reject) => {
+    const packaged = app.isPackaged;
+    const modelDir = packaged
+      ? path.join(process.resourcesPath, "models", "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17")
+      : path.join(root, "models", "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17");
+    const dataDir = packaged ? path.join(app.getPath("userData"), "data") : path.join(root, "data");
+    const serverPath = path.join(app.getAppPath(), "server.js");
+    let output = "";
+    let settled = false;
+    const timeout = setTimeout(() => finish(new Error("Sightline's local service did not start in time.")), 30000);
+    function finish(error, port) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      if (error) reject(error);
+      else resolve(port);
+    }
+    backend = spawn(process.execPath, [serverPath], {
+      cwd: app.getAppPath(),
+      windowsHide: true,
+      env: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: "1",
+        PORT: "0",
+        SIGHTLINE_APP_ROOT: app.getAppPath(),
+        SHERPA_MODEL_DIR: modelDir,
+        SIGHTLINE_DATA_DIR: dataDir,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    backend.stdout.setEncoding("utf8");
+    backend.stderr.setEncoding("utf8");
+    backend.stdout.on("data", (chunk) => {
+      output += chunk;
+      const match = output.match(/Sightline local is ready at http:\/\/127\.0\.0\.1:(\d+)/);
+      if (match) finish(undefined, Number(match[1]));
+      if (output.length > 8000) output = output.slice(-4000);
+    });
+    backend.stderr.on("data", (chunk) => {
+      output += chunk;
+      if (output.length > 8000) output = output.slice(-4000);
+    });
+    backend.once("error", (error) => finish(error));
+    backend.once("exit", (code) => {
+      if (!settled) finish(new Error(`Sightline's local service exited (${code}). ${output.slice(-1200)}`));
+    });
+  });
+}
+
+async function createWindow() {
+  backendPort = await startBackend();
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    let origin = "";
+    try { origin = new URL(details.requestingUrl || webContents.getURL()).origin; } catch { /* Deny invalid origins. */ }
+    const localOrigin = `http://127.0.0.1:${backendPort}`;
+    callback(origin === localOrigin && ["media", "audioCapture", "videoCapture"].includes(permission));
+  });
+  mainWindow = new BrowserWindow({
+    width: 1320,
+    height: 900,
+    minWidth: 920,
+    minHeight: 680,
+    title: "Sightline",
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    },
+  });
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+    if (url !== `http://127.0.0.1:${backendPort}/`) event.preventDefault();
+  });
+  await mainWindow.loadURL(`http://127.0.0.1:${backendPort}/`);
+  mainWindow.on("closed", () => { mainWindow = undefined; });
+}
+
+if (hasInstanceLock) {
+  app.whenReady().then(() => createWindow()).catch((error) => {
+    console.error(error);
+    dialog.showErrorBox("Sightline could not start", error.message);
+    app.quit();
+  });
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) void createWindow();
+  });
+  app.on("before-quit", () => {
+    if (backend && !backend.killed) backend.kill();
+  });
+  app.on("window-all-closed", () => app.quit());
+}

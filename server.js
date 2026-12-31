@@ -11,14 +11,15 @@ import fs from "node:fs/promises";
 const app = express();
 const server = createServer(app);
 const port = Number(process.env.PORT || 3000);
-const root = path.dirname(fileURLToPath(import.meta.url));
+const root = process.env.SIGHTLINE_APP_ROOT || path.dirname(fileURLToPath(import.meta.url));
 const modelDir = process.env.SHERPA_MODEL_DIR || path.join(root, "models", "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17");
-const memoryPath = path.join(root, "data", "memories.json");
-const historyPath = path.join(root, "data", "conversation-history.jsonl");
+const dataDir = process.env.SIGHTLINE_DATA_DIR || path.join(root, "data");
+const memoryPath = path.join(dataDir, "memories.json");
+const historyPath = path.join(dataDir, "conversation-history.jsonl");
 const model = process.env.OLLAMA_MODEL || "gemma3:4b";
 const { OnlineRecognizer } = sherpaOnnx;
 
-app.use(express.json({ limit: "12mb" }));
+app.use(express.json({ limit: "128mb" }));
 app.use(express.static(root, { index: "index.html" }));
 
 let recognizer;
@@ -178,6 +179,49 @@ app.post("/api/history", async (request, response) => {
   response.status(201).json({ ok: true, id: entry.id });
 });
 
+app.post("/api/import", async (request, response) => {
+  const backup = request.body;
+  if (backup?.format !== "sightline-local-backup-v1") return response.status(400).json({ error: "This file is not a Sightline backup." });
+  const currentMemories = await readMemories();
+  const existingMemoryIds = new Set(currentMemories.map((item) => item.id));
+  const importedMemories = (Array.isArray(backup.memories) ? backup.memories : [])
+    .filter((item) => item && typeof item.text === "string" && item.text.trim())
+    .slice(0, 100)
+    .map((item) => ({
+      id: String(item.id || crypto.randomUUID()).slice(0, 100),
+      text: item.text.trim().slice(0, 1_000_000),
+      createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
+    }))
+    .filter((item) => !existingMemoryIds.has(item.id));
+  const combinedMemories = [...importedMemories, ...currentMemories];
+  const storedCharacters = combinedMemories.reduce((total, item) => total + String(item.text || "").length, 0);
+  if (combinedMemories.length > 100 || storedCharacters > 50_000_000) {
+    return response.status(413).json({ error: "This backup would exceed the local knowledge limit. Remove some notes before importing." });
+  }
+  const existingHistoryIds = new Set();
+  try {
+    const lines = createInterface({ input: createReadStream(historyPath), crlfDelay: Infinity });
+    for await (const line of lines) {
+      try { existingHistoryIds.add(JSON.parse(line).id); } catch { /* Ignore damaged lines. */ }
+    }
+  } catch { /* A new local archive has no history yet. */ }
+  const importedHistory = (Array.isArray(backup.history) ? backup.history : [])
+    .filter((item) => item && typeof item.text === "string" && item.text.trim())
+    .map((item) => ({
+      id: String(item.id || crypto.randomUUID()).slice(0, 100),
+      kind: ["transcript", "question", "answer"].includes(item.kind) ? item.kind : "transcript",
+      text: item.text.trim().slice(0, 20000),
+      createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
+    }))
+    .filter((item) => !existingHistoryIds.has(item.id));
+  await fs.mkdir(dataDir, { recursive: true });
+  await fs.writeFile(memoryPath, JSON.stringify(combinedMemories, null, 2), "utf8");
+  if (importedHistory.length) {
+    await fs.appendFile(historyPath, `${importedHistory.map((item) => JSON.stringify(item)).join("\n")}\n`, "utf8");
+  }
+  response.json({ memoriesImported: importedMemories.length, historyImported: importedHistory.length });
+});
+
 app.get("/api/export", async (_request, response) => {
   response.setHeader("Content-Type", "application/json; charset=utf-8");
   response.setHeader("Content-Disposition", `attachment; filename="sightline-backup-${new Date().toISOString().slice(0, 10)}.json"`);
@@ -304,5 +348,5 @@ wss.on("connection", (ws) => {
 });
 
 server.listen(port, "127.0.0.1", () => {
-  console.log(`Sightline local is ready at http://127.0.0.1:${port}`);
+  console.log(`Sightline local is ready at http://127.0.0.1:${server.address().port}`);
 });

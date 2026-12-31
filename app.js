@@ -506,5 +506,27 @@ document.querySelector("#exportButton").addEventListener("click", async () => {
     URL.revokeObjectURL(url);
   } catch { showError("Could not download your local backup."); }
 });
+const importFile = document.querySelector("#importFile");
+document.querySelector("#importButton").addEventListener("click", () => importFile.click());
+importFile.addEventListener("change", async () => {
+  const file = importFile.files?.[0];
+  if (!file) return;
+  try {
+    const backup = JSON.parse(await file.text());
+    const response = await fetch("/api/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(backup),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not import this backup.");
+    await loadMemories();
+    addMessage(`Imported ${result.memoriesImported} saved notes and ${result.historyImported} conversation entries.`, "assistant");
+  } catch (error) {
+    showError(error.message || "Could not read this backup file.");
+  } finally {
+    importFile.value = "";
+  }
+});
 void loadMemories();
 void checkStatus();

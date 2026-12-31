@@ -2,13 +2,70 @@
   "name": "sightline-live-assistant",
   "version": "1.0.0",
   "private": true,
+  "main": "desktop.js",
   "type": "module",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "desktop": "electron .",
+    "desktop:dir": "electron-builder --win --dir",
+    "desktop:installer": "electron-builder --win nsis"
   },
   "dependencies": {
     "express": "^5.1.0",
     "sherpa-onnx-node": "^1.12.23",
     "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "electron": "^45.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "overrides": {
+    "app-builder-lib": {
+      "minimatch": "^11.0.31",
+      "semver": "^7.8.6",
+      "tar": "^8.2.3"
+    },
+    "@electron/universal": {
+      "minimatch": "^11.0.31"
+    }
+  },
+  "build": {
+    "appId": "com.sphiritheartist.sightline",
+    "productName": "Sightline",
+    "asar": false,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "app.js",
+      "desktop.js",
+      "index.html",
+      "knowledge.css",
+      "local.css",
+      "server.js",
+      "styles.css",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "models",
+        "to": "models",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
   }
 }

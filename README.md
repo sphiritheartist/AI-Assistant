@@ -10,6 +10,10 @@ Sightline is a local conversation copilot. It streams microphone audio to a loca
 4. Run `npm install`, then `npm start`.
 5. Open `http://127.0.0.1:3000`. Allow microphone access when you select **Start listening**.
 
+## Windows desktop app
+
+Run `npm run desktop` to open Sightline in its own Windows window while developing. Run `npm run desktop:installer` to build a Windows installer in `release/`. The installer bundles the local speech model; Ollama and the `gemma3:4b` chat model remain installed separately on the computer. Neither requires an API key. Installed desktop notes and history live in the app's Windows user data folder. To move your current web app knowledge, download a backup from the web app and select **Import a backup** in the desktop app.
+
 Use **Share camera** only when you want Sightline to answer a visual question. The camera preview remains on your computer; one frame is sent to the local Ollama model with your next question.
 
 Sightline automatically answers detected questions and meeting prompts while it listens; there is no wake phrase or extra ask step. Meeting answers lead with a short speakable reply and then give up to three supporting points. It transcribes other speech into the conversation view and appends each transcript, typed question, and answer to a local history archive. Expand **Context sent to model** below an answer to see the notes and conversation excerpts provided to Ollama, including response timing. Choose **Text only** or **Text + voice** below the follow-up box. When voice is enabled, Sightline pauses speech capture while its answer plays, then resumes listening. Type follow-up questions there when needed. Use the visible **What should I know about you?** form to save up to 1,000,000 characters of background or project history per entry. Sightline searches saved text and archived conversations locally for relevant passages and uses relevant work notes to ground meeting answers. Select **Save note** beside any transcript line for details you want available in future sessions. Use **Download a backup** to export your saved knowledge and history.
