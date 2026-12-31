@@ -95,7 +95,7 @@ function soundsLikeQuestion(text) {
   const value = text.trim().replace(/^["'“”‘’\s]+/, "");
   if (/[?？]\s*["'”’)]*$/.test(value)) return true;
   return /^(?:what|where|when|why|who|whom|whose|which|how|is|are|am|was|were|do|does|did|can|could|would|will|should|may|might|have|has|had|anyone|anybody|somebody|someone)\b/i.test(value)
-    || /^(?:what about|how about|any thoughts|any questions|does anyone|can someone|would anyone)\b/i.test(value);
+    || /^(?:what about|how about|any thoughts|any questions|does anyone|can someone|would anyone|tell me|explain|describe|i wonder|do you know|can you tell me|could you explain)\b/i.test(value);
 }
 
 function queueAnswer(question, showQuestion = true) {
@@ -218,6 +218,7 @@ async function askSightline(question, showQuestion = true) {
   if (showQuestion) appendHistory("question", trimmed);
   const answer = addMessage("", "assistant");
   assistantMood.textContent = "Thinking locally";
+  answer.textContent = "Connecting to the local model…";
   try {
     const response = await fetch("/api/chat", {
       method: "POST",
@@ -250,6 +251,7 @@ async function askSightline(question, showQuestion = true) {
         conversationBody.scrollTop = conversationBody.scrollHeight;
       }
     }
+    if (!fullAnswer) answer.textContent = "The local model returned no answer. Try asking again.";
     history.push({ role: "user", content: trimmed }, { role: "assistant", content: fullAnswer });
     if (fullAnswer) appendHistory("answer", fullAnswer);
     history = history.slice(-12);
@@ -263,8 +265,10 @@ async function askSightline(question, showQuestion = true) {
   } finally {
     thinking = false;
     assistantMood.textContent = socket?.readyState === WebSocket.OPEN ? "Here with you" : "Ready to help";
-    askInput.value = "";
-    askInput.focus();
+    if (showQuestion && askInput.value.trim() === trimmed) {
+      askInput.value = "";
+      askInput.focus();
+    }
   }
 }
 
@@ -307,11 +311,12 @@ async function checkStatus() {
   try {
     const response = await fetch("/api/status");
     const state = await response.json();
-    if (!state.speech || !state.ollama) {
+    if (!state.speech || !state.ollama || !state.modelLoaded) {
       statusText.textContent = "Setup needed · local models";
       statusOrb.classList.remove("active");
       if (!state.speech) showError("Install the local speech model with setup-model.ps1, then restart Sightline.");
       else if (!state.ollama) showError("Start Ollama and run: ollama pull gemma3:4b");
+      else if (!state.modelLoaded) showError(`Ollama is running, but ${state.model} is not installed. In PowerShell, run: ollama pull ${state.model}`);
     } else {
       statusText.textContent = "Ready · local models loaded";
       statusOrb.classList.add("active");

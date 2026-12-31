@@ -112,11 +112,16 @@ async function retrieveKnowledge(memories, query) {
 
 app.get("/api/status", async (_request, response) => {
   let ollama = false;
+  let modelLoaded = false;
   try {
     const result = await fetch("http://127.0.0.1:11434/api/tags", { signal: AbortSignal.timeout(1200) });
     ollama = result.ok;
+    if (result.ok) {
+      const data = await result.json();
+      modelLoaded = Array.isArray(data.models) && data.models.some((item) => item.name === model || item.model === model);
+    }
   } catch { /* Ollama is optional while the server starts. */ }
-  response.json({ speech: Boolean(recognizer), ollama, model });
+  response.json({ speech: Boolean(recognizer), ollama, modelLoaded, model });
 });
 
 app.get("/api/memory", async (_request, response) => {
@@ -190,7 +195,7 @@ app.post("/api/chat", async (request, response) => {
     : [];
   const relevantKnowledge = await retrieveKnowledge(memories, `${question}\n${recentTranscript.slice(-1600)}`);
   const context = [
-    "You are Sightline, a concise, helpful live conversation copilot. The user may be listening to a live discussion. If the transcript contains a question, answer it automatically and offer a concise response the user could say. Use the saved user notes and discussion context to tailor the suggestion. Never invent the user's beliefs, experience, commitments, or private facts. If important personal context is missing, state the gap briefly and offer a neutral reply. Distinguish what was actually said from your suggestions. Keep follow-up context in mind.",
+    "You are Sightline, a concise, helpful general-purpose assistant and live conversation copilot. Answer the user's question directly using your general knowledge and reasoning even when there are no saved notes or live transcript. Use saved notes and discussion context only when they are relevant; never imply they are required. For questions heard in a live discussion, answer them and offer a concise response the user could say. Never invent the user's beliefs, experience, commitments, or private facts. If personal context is missing, offer a neutral reply. Distinguish what was actually said from your suggestions. Keep follow-up context in mind.",
     relevantKnowledge ? `Relevant passages from the user's saved knowledge:\n${relevantKnowledge}` : "No saved user notes yet.",
     recentTranscript ? `Recent live transcript (may contain recognition errors):\n${recentTranscript}` : "No live transcript has been captured yet.",
   ].join("\n\n");
