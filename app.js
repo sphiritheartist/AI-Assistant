@@ -32,10 +32,12 @@ let audioContext;
 let processor;
 let silentGain;
 let cameraStream;
+let sharedAudioSource;
+let sharedAudioProcessor;
+let sharedAudioSocket;
+const partialStreams = new Map();
 let elapsedTimer;
 let startedAt;
-let partialLine;
-let transcriptParagraph;
 let liveTranscript = "";
 let history = [];
 let thinking = false;
@@ -217,33 +219,38 @@ function onAudio(data) {
     statusText.textContent = "Listening · local models";
     statusOrb.classList.add("active");
     assistantMood.textContent = "Keeping up with the conversation";
-    listeningText.textContent = "Listening to nearby voices and computer audio. Enroll your voice to reduce false question triggers.";
+    listeningText.textContent = "Listening to your microphone. Share screen to include computer audio; enroll your voice to reduce false question triggers.";
     liveChip.classList.add("visible");
     soundBars.classList.add("active");
     cameraButton.disabled = false;
     return;
   }
+  const source = data.source || "microphone";
+  let partial = partialStreams.get(source);
   if (data.type === "partial") {
-    if (!transcriptParagraph) transcriptParagraph = addMessage("", "user");
-    transcriptParagraph.textContent = data.text;
+    if (!partial) {
+      partial = { paragraph: addMessage("", "user"), text: "" };
+      partialStreams.set(source, partial);
+    }
+    partial.paragraph.textContent = data.text;
     conversationBody.scrollTop = conversationBody.scrollHeight;
-    partialLine = data.text;
+    partial.text = data.text;
   }
   if (data.type === "final") {
-    const text = (data.text || partialLine || "").trim();
-    if (transcriptParagraph?.parentElement) transcriptParagraph.parentElement.remove();
-    partialLine = "";
-    transcriptParagraph = undefined;
+    const text = (data.text || partial?.text || "").trim();
+    if (partial?.paragraph.parentElement) partial.paragraph.parentElement.remove();
+    partialStreams.delete(source);
     if (!text) return;
     const meetingPrompt = soundsLikeQuestion(text);
     const explicitlyAddressed = /^(?:hey\s+)?sightline\b/i.test(text);
     liveTranscript = `${liveTranscript} ${text}`.trim().slice(-12000);
     appendHistory("transcript", text);
     const transcript = addMessage(text, "user", true);
-    if (data.speaker === "you" || data.speaker === "other") {
+    const speaker = source === "computer" ? "other" : data.speaker;
+    if (speaker === "you" || speaker === "other") {
       const label = document.createElement("span");
       label.className = "speaker-label";
-      label.textContent = data.speaker === "you" ? "You" : meetingPrompt ? "Question · other speaker" : "Other speaker";
+      label.textContent = speaker === "you" ? "You" : meetingPrompt ? "Question · other speaker" : "Other speaker";
       transcript.parentElement.insertBefore(label, transcript);
     }
     const query = text.replace(/^(?:hey\s+)?sightline[,:\s-]*/i, "").trim();
@@ -260,12 +267,12 @@ function onAudio(data) {
       queueAnswer(query, false);
     } else {
       const now = Date.now();
-      if (data.speaker === "other" && meetingPrompt) pendingMeetingQuestionUntil = now + 45000;
-      const userAnswering = data.speaker === "you" && now < pendingMeetingQuestionUntil;
+      if (speaker === "other" && meetingPrompt) pendingMeetingQuestionUntil = now + 45000;
+      const userAnswering = speaker === "you" && now < pendingMeetingQuestionUntil;
       if (userAnswering) {
         pendingMeetingQuestionUntil = 0;
         answeringMeetingUntil = now + 15000;
-      } else if (data.speaker === "you" && now < answeringMeetingUntil) {
+      } else if (speaker === "you" && now < answeringMeetingUntil) {
         // Keep the rest of the user's answer from being treated as a follow-up question.
       } else if (meetingPrompt) {
         queueAnswer(text, false);
@@ -331,6 +338,12 @@ async function startAudioPipeline() {
 }
 
 function releaseCamera() {
+  sharedAudioProcessor?.disconnect();
+  sharedAudioProcessor = undefined;
+  sharedAudioSocket?.close();
+  sharedAudioSocket = undefined;
+  sharedAudioSource?.disconnect();
+  sharedAudioSource = undefined;
   cameraStream?.getTracks().forEach((track) => track.stop());
   cameraStream = undefined;
   cameraPreview.srcObject = null;
@@ -347,14 +360,36 @@ async function toggleCamera() {
   }
   cameraButton.disabled = true;
   try {
-    cameraStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 1, max: 2 } }, audio: false });
+    cameraStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 1, max: 2 } }, audio: true });
+    const sharedAudioTrack = cameraStream.getAudioTracks()[0];
+    if (sharedAudioTrack && audioContext && processor) {
+      sharedAudioSocket = new WebSocket(`ws://${location.host}/asr`);
+      sharedAudioSocket.binaryType = "arraybuffer";
+      sharedAudioSocket.addEventListener("message", ({ data }) => {
+        try { onAudio({ ...JSON.parse(data), source: "computer" }); } catch { /* Ignore malformed local speech events. */ }
+      });
+      sharedAudioSocket.addEventListener("error", () => showError("Computer audio transcription could not connect. Microphone listening is still active."), { once: true });
+      sharedAudioProcessor = audioContext.createScriptProcessor(4096, 1, 1);
+      sharedAudioProcessor.onaudioprocess = (event) => {
+        if (sharedAudioSocket?.readyState !== WebSocket.OPEN) return;
+        const samples = assistantSpeaking
+          ? new Float32Array(Math.floor(event.inputBuffer.length * 16000 / audioContext.sampleRate))
+          : resample(event.inputBuffer.getChannelData(0), audioContext.sampleRate, 16000);
+        sharedAudioSocket.send(samples.buffer);
+      };
+      sharedAudioSource = audioContext.createMediaStreamSource(new MediaStream([sharedAudioTrack]));
+      sharedAudioSource.connect(sharedAudioProcessor);
+      sharedAudioProcessor.connect(silentGain);
+    }
     cameraPreview.srcObject = cameraStream;
     await cameraPreview.play();
     cameraFrame.classList.add("video-active");
     cameraStream.getVideoTracks()[0]?.addEventListener("ended", releaseCamera, { once: true });
     cameraButton.querySelector("span:last-child").textContent = "Stop sharing";
-    cameraStateText.textContent = "Screen shared · local only";
-    stageHint.textContent = "Your screen stays local. Ask a visual question when you want Sightline to inspect it.";
+    cameraStateText.textContent = sharedAudioTrack ? "Screen + computer audio · local only" : "Screen shared · local only";
+    stageHint.textContent = sharedAudioTrack
+      ? "Screen and computer audio stay local. Screen frames are inspected only for visual questions."
+      : "Your screen stays local. Ask a visual question when you want Sightline to inspect it.";
   } catch (error) {
     if (cameraStream) releaseCamera();
     showError(error.name === "NotAllowedError" ? "Screen sharing was cancelled or blocked. Allow screen sharing in browser settings, then try again." : "Could not start screen sharing.");
@@ -644,6 +679,7 @@ function stopListening() {
   microphone = undefined;
   socket?.close();
   socket = undefined;
+  partialStreams.clear();
   if ("speechSynthesis" in window) speechSynthesis.cancel();
   assistantSpeaking = false;
   statusText.textContent = "Ready · local models";

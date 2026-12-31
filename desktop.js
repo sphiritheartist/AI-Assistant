@@ -100,12 +100,14 @@ async function createWindow() {
       const selected = await dialog.showMessageBox(mainWindow, {
         type: "question",
         title: "Share a screen or window",
-        message: "Choose what Sightline can inspect. The screen stays local; a frame is sent to the local model only for a visual question.",
+        message: "Choose what Sightline can inspect. Screen video and available computer audio stay local. A frame goes to the local vision model only for a visual question.",
         buttons,
         cancelId: sources.length,
         defaultId: sources.length,
       });
-      callback(selected.response < sources.length ? { video: sources[selected.response] } : null);
+      callback(selected.response < sources.length
+        ? { video: sources[selected.response], ...(request.audioRequested ? { audio: "loopback" } : {}) }
+        : null);
     } catch {
       callback(null);
     }
