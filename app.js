@@ -15,6 +15,7 @@ const liveChip = document.querySelector("#liveChip");
 const frameTime = document.querySelector("#frameTime");
 const askForm = document.querySelector("#askForm");
 const askInput = document.querySelector("#askInput");
+const responseMode = document.querySelector("#responseMode");
 const memoryPanel = document.querySelector("#memoryPanel");
 const memoryList = document.querySelector("#memoryList");
 const memoryCount = document.querySelector("#memoryCount");
@@ -35,6 +36,11 @@ let liveTranscript = "";
 let history = [];
 let thinking = false;
 let answerQueue = Promise.resolve();
+responseMode.value = localStorage.getItem("sightline-response-mode") === "text" ? "text" : "both";
+responseMode.addEventListener("change", () => {
+  localStorage.setItem("sightline-response-mode", responseMode.value);
+  if (responseMode.value === "text" && "speechSynthesis" in window) speechSynthesis.cancel();
+});
 
 function showError(message) {
   errorBanner.textContent = message;
@@ -95,7 +101,7 @@ function soundsLikeQuestion(text) {
   const value = text.trim().replace(/^["'“”‘’\s]+/, "");
   if (/[?？]\s*["'”’)]*$/.test(value)) return true;
   return /^(?:what|where|when|why|who|whom|whose|which|how|is|are|am|was|were|do|does|did|can|could|would|will|should|may|might|have|has|had|anyone|anybody|somebody|someone)\b/i.test(value)
-    || /^(?:what about|how about|any thoughts|any questions|does anyone|can someone|would anyone|tell me|explain|describe|i wonder|do you know|can you tell me|could you explain)\b/i.test(value);
+    || /^(?:what about|how about|any thoughts|any feedback|thoughts on|feedback on|your take|can you weigh in|does anyone|can someone|would anyone|tell me|explain|describe|i wonder|do you know|can you tell me|could you explain)\b/i.test(value);
 }
 
 function queueAnswer(question, showQuestion = true) {
@@ -149,14 +155,39 @@ async function startAudioPipeline() {
   microphone = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
   socket = new WebSocket(`ws://${location.host}/asr`);
   socket.binaryType = "arraybuffer";
+  const activeSocket = socket;
   await new Promise((resolve, reject) => {
-    socket.addEventListener("open", resolve, { once: true });
-    socket.addEventListener("error", () => reject(new Error("Could not connect to local speech recognition.")), { once: true });
-  });
-  socket.addEventListener("message", ({ data }) => {
-    try { onAudio(JSON.parse(data)); } catch { /* Ignore malformed local events. */ }
+    let ready = false;
+    const timeout = setTimeout(() => reject(new Error("Local speech recognition did not become ready. Restart Sightline and try again.")), 10000);
+    activeSocket.addEventListener("error", () => {
+      clearTimeout(timeout);
+      reject(new Error("Could not connect to local speech recognition. Restart Sightline and try again."));
+    }, { once: true });
+    activeSocket.addEventListener("close", () => {
+      if (!ready) {
+        clearTimeout(timeout);
+        reject(new Error("Local speech recognition closed before it was ready. Check the speech model and restart Sightline."));
+      } else if (socket === activeSocket && microphone) {
+        showError("The local speech connection closed. Select Start listening to reconnect.");
+        stopListening();
+      }
+    });
+    activeSocket.addEventListener("message", ({ data }) => {
+      let event;
+      try { event = JSON.parse(data); } catch { return; }
+      onAudio(event);
+      if (event.type === "ready" && !ready) {
+        ready = true;
+        clearTimeout(timeout);
+        resolve();
+      } else if (event.type === "error" && !ready) {
+        clearTimeout(timeout);
+        reject(new Error(event.message || "Local speech recognition failed to start."));
+      }
+    });
   });
   audioContext = new AudioContext();
+  await audioContext.resume();
   const source = audioContext.createMediaStreamSource(microphone);
   processor = audioContext.createScriptProcessor(4096, 1, 1);
   silentGain = audioContext.createGain();
@@ -255,7 +286,7 @@ async function askSightline(question, showQuestion = true) {
     history.push({ role: "user", content: trimmed }, { role: "assistant", content: fullAnswer });
     if (fullAnswer) appendHistory("answer", fullAnswer);
     history = history.slice(-12);
-    if (fullAnswer && "speechSynthesis" in window) {
+    if (fullAnswer && responseMode.value === "both" && "speechSynthesis" in window) {
       const utterance = new SpeechSynthesisUtterance(fullAnswer);
       utterance.rate = 1.06;
       speechSynthesis.speak(utterance);
@@ -387,7 +418,7 @@ document.querySelector("#memoryForm").addEventListener("submit", (event) => {
   const text = field.value;
   void saveMemory(text).then(() => { field.value = ""; });
 });
-document.querySelector("#helpButton").addEventListener("click", () => showError("While listening, I answer detected questions automatically. Add long-term background in the knowledge box. Live conversations are archived locally, and you can download a backup."));
+document.querySelector("#helpButton").addEventListener("click", () => showError("While listening, I answer detected questions and meeting prompts automatically. Saved work notes help me tailor an answer, but are not required for general questions. Choose text only or text + voice below the follow-up box."));
 document.querySelector("#exportButton").addEventListener("click", async () => {
   try {
     const response = await fetch("/api/export");
