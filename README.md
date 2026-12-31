@@ -12,7 +12,7 @@ Sightline is a local conversation copilot. It streams microphone audio to a loca
 
 Use **Share camera** only when you want Sightline to answer a visual question. The camera preview remains on your computer; one frame is sent to the local Ollama model with your next question.
 
-Sightline automatically answers detected questions while it listens; there is no wake phrase or extra ask step. It transcribes other speech into the conversation view. Type follow-up questions in the box. Use the visible **What should I know about you?** form to save your background, priorities, or preferences. Select **Save note** beside any transcript line for details you want available in future sessions. Saved notes can be reviewed and removed under **Saved notes**.
+Sightline automatically answers detected questions while it listens; there is no wake phrase or extra ask step. It transcribes other speech into the conversation view. Type follow-up questions in the box. Use the visible **What should I know about you?** form to save up to 1,000,000 characters of background or project history per entry. Sightline searches saved text locally and puts relevant passages into the model context for each answer. Select **Save note** beside any transcript line for details you want available in future sessions. Saved notes can be reviewed and removed under **Saved notes**.
 
 ## Local model details
 

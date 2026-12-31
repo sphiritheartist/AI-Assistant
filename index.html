@@ -7,6 +7,7 @@
   <title>Sightline — an assistant that sees and hears</title>
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="local.css">
+  <link rel="stylesheet" href="knowledge.css">
 </head>
 <body>
   <main class="app-shell">
@@ -63,8 +64,8 @@
 
       <section class="knowledge-card" aria-label="Your knowledge for Sightline">
         <div class="knowledge-heading"><div><span class="knowledge-kicker">YOUR CONTEXT</span><h2>What should I know about you?</h2></div><span class="local-badge">SAVED ON THIS DEVICE</span></div>
-        <p>Share your role, projects, goals, preferences, or facts you want me to use when I help you respond.</p>
-        <form id="knowledgeForm" class="knowledge-form"><textarea id="knowledgeInput" rows="3" maxlength="10000" placeholder="For example: I’m a project manager at… My current priorities are… I prefer replies that…" aria-label="Background information for Sightline"></textarea><button type="submit">Save to my knowledge <span>↗</span></button></form>
+        <p>Paste a profile, project history, or your own notes here. Up to 1,000,000 characters; I’ll search the saved text for relevant details when answering.</p>
+        <form id="knowledgeForm" class="knowledge-form"><textarea id="knowledgeInput" rows="6" maxlength="1000000" placeholder="Add your background, current projects, decisions, goals, preferences, and other context…" aria-label="Background information for Sightline"></textarea><button type="submit">Save to my knowledge <span>↗</span></button></form>
       </section>
 
       <div class="controls">

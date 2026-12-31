@@ -120,8 +120,9 @@ function onAudio(data) {
     if (/^(?:hey\s+)?sightline\b/i.test(text) && /^remember\b/i.test(query)) {
       const note = query.replace(/^remember\b[,:\s-]*/i, "").trim();
       if (note) {
-        void saveMemory(note);
-        addMessage("I saved that to your local notes.", "assistant");
+        void saveMemory(note).then((saved) => {
+          if (saved) addMessage("I saved that to your local notes.", "assistant");
+        });
       }
     } else if (query && /^(?:hey\s+)?sightline\b/i.test(text)) {
       queueAnswer(query, false);
@@ -256,10 +257,16 @@ async function askSightline(question, showQuestion = true) {
 async function saveMemory(text) {
   try {
     const response = await fetch("/api/memory", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
-    if (!response.ok) throw new Error("Could not save that note.");
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      showError(error.error || "Could not save that note.");
+      return false;
+    }
     await loadMemories();
     memoryPanel.hidden = false;
+    return true;
   } catch { showError("Could not save the note on this device."); }
+  return false;
 }
 
 async function loadMemories() {
@@ -271,7 +278,8 @@ async function loadMemories() {
     const row = document.createElement("div");
     row.className = "memory-row";
     const text = document.createElement("span");
-    text.textContent = entry.text;
+    text.textContent = entry.text.length > 240 ? `${entry.text.slice(0, 240)}…` : entry.text;
+    text.title = entry.text.length > 240 ? "Open this note in the knowledge box to review the full text." : entry.text;
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "Remove";
@@ -350,7 +358,7 @@ knowledgeForm.addEventListener("submit", (event) => {
   event.preventDefault();
   const note = knowledgeInput.value.trim();
   if (!note) return;
-  void saveMemory(note).then(() => { knowledgeInput.value = ""; });
+  void saveMemory(note).then((saved) => { if (saved) knowledgeInput.value = ""; });
 });
 document.querySelector("#memoryOpen").addEventListener("click", () => { memoryPanel.hidden = !memoryPanel.hidden; });
 document.querySelector("#memoryClose").addEventListener("click", () => { memoryPanel.hidden = true; });

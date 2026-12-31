@@ -51,6 +51,40 @@ async function readMemories() {
   }
 }
 
+function retrieveKnowledge(memories, query) {
+  const stopWords = new Set("about above after again against all also am an and any are as at be because been before being below between both but by can could did do does doing down during each few for from further had has have having he her here hers herself him himself his how i if in into is it its itself just me more most my myself no nor not of off on once only or other our ours ourselves out over own same she should so some such than that the their theirs them themselves then there these they this those through to too under until up very was we were what when where which while who whom why will with would you your yours yourself yourselves anyone anybody somebody someone hey sightline maybe think tell help answer say know need want use into based according please explain give find about make do does is are have can could should would what where why how who which when save notes".split(/\s+/));
+  const terms = [...new Set((query.toLowerCase().match(/[a-z0-9']{3,}/g) || []).filter((word) => !stopWords.has(word)))].slice(-80);
+  const candidates = [];
+  memories.forEach((memory, memoryIndex) => {
+    const text = String(memory.text || "");
+    const step = 520;
+    const span = 700;
+    for (let offset = 0; offset < text.length; offset += step) {
+      const chunk = text.slice(offset, offset + span).trim();
+      if (!chunk) continue;
+      let score = 0;
+      for (const term of terms) if (chunk.toLowerCase().includes(term)) score += 1;
+      candidates.push({ text: chunk, score, memoryIndex, offset });
+    }
+  });
+  candidates.sort((a, b) => b.score - a.score || a.memoryIndex - b.memoryIndex || a.offset - b.offset);
+  const selected = [];
+  const seen = new Set();
+  let used = 0;
+  for (const candidate of candidates) {
+    if (terms.length && candidate.score === 0 && selected.length >= 3) break;
+    const key = candidate.text.slice(0, 180).toLowerCase();
+    if (seen.has(key)) continue;
+    const addition = `- ${candidate.text}`;
+    if (used + addition.length > 6500) continue;
+    selected.push(addition);
+    seen.add(key);
+    used += addition.length;
+    if (selected.length >= 12) break;
+  }
+  return selected.join("\n");
+}
+
 app.get("/api/status", async (_request, response) => {
   let ollama = false;
   try {
@@ -62,9 +96,12 @@ app.get("/api/status", async (_request, response) => {
 
 app.get("/api/memory", async (_request, response) => response.json(await readMemories()));
 app.post("/api/memory", async (request, response) => {
-  const text = String(request.body?.text || "").trim().slice(0, 10000);
+  const text = String(request.body?.text || "").trim().slice(0, 1_000_000);
   if (!text) return response.status(400).json({ error: "Add a note first." });
   const memories = await readMemories();
+  if (memories.length >= 100) return response.status(413).json({ error: "The local knowledge store can hold up to 100 entries. Remove an old note first." });
+  const storedCharacters = memories.reduce((total, item) => total + String(item.text || "").length, 0);
+  if (storedCharacters + text.length > 50_000_000) return response.status(413).json({ error: "The local knowledge store is full (50 million characters). Remove old notes first." });
   const entry = { id: crypto.randomUUID(), text, createdAt: new Date().toISOString() };
   memories.unshift(entry);
   await fs.mkdir(path.dirname(memoryPath), { recursive: true });
@@ -89,9 +126,10 @@ app.post("/api/chat", async (request, response) => {
       content: String(content || "").slice(0, 4000),
     }))
     : [];
+  const relevantKnowledge = retrieveKnowledge(memories, `${question}\n${recentTranscript.slice(-1600)}`);
   const context = [
     "You are Sightline, a concise, helpful live conversation copilot. The user may be listening to a live discussion. If the transcript contains a question, answer it automatically and offer a concise response the user could say. Use the saved user notes and discussion context to tailor the suggestion. Never invent the user's beliefs, experience, commitments, or private facts. If important personal context is missing, state the gap briefly and offer a neutral reply. Distinguish what was actually said from your suggestions. Keep follow-up context in mind.",
-    memories.length ? `Saved user notes (use when relevant):\n${memories.slice(0, 20).map((item) => `- ${item.text}`).join("\n").slice(0, 6000)}` : "No saved user notes yet.",
+    relevantKnowledge ? `Relevant passages from the user's saved knowledge:\n${relevantKnowledge}` : "No saved user notes yet.",
     recentTranscript ? `Recent live transcript (may contain recognition errors):\n${recentTranscript}` : "No live transcript has been captured yet.",
   ].join("\n\n");
   const image = typeof request.body?.image === "string" ? request.body.image.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "") : "";
