@@ -62,7 +62,7 @@ app.get("/api/status", async (_request, response) => {
 
 app.get("/api/memory", async (_request, response) => response.json(await readMemories()));
 app.post("/api/memory", async (request, response) => {
-  const text = String(request.body?.text || "").trim().slice(0, 1200);
+  const text = String(request.body?.text || "").trim().slice(0, 10000);
   if (!text) return response.status(400).json({ error: "Add a note first." });
   const memories = await readMemories();
   const entry = { id: crypto.randomUUID(), text, createdAt: new Date().toISOString() };
@@ -90,7 +90,7 @@ app.post("/api/chat", async (request, response) => {
     }))
     : [];
   const context = [
-    "You are Sightline, a concise, helpful live conversation copilot. Help the user understand discussions and prepare natural responses. Keep the current discussion in mind for follow-up questions. If asked for a suggested reply, give a ready-to-say answer. Distinguish what was actually said from your suggestions.",
+    "You are Sightline, a concise, helpful live conversation copilot. The user may be listening to a live discussion. If the transcript contains a question, answer it automatically and offer a concise response the user could say. Use the saved user notes and discussion context to tailor the suggestion. Never invent the user's beliefs, experience, commitments, or private facts. If important personal context is missing, state the gap briefly and offer a neutral reply. Distinguish what was actually said from your suggestions. Keep follow-up context in mind.",
     memories.length ? `Saved user notes (use when relevant):\n${memories.slice(0, 20).map((item) => `- ${item.text}`).join("\n").slice(0, 6000)}` : "No saved user notes yet.",
     recentTranscript ? `Recent live transcript (may contain recognition errors):\n${recentTranscript}` : "No live transcript has been captured yet.",
   ].join("\n\n");

@@ -54,11 +54,17 @@
       <section class="conversation" aria-label="Conversation">
         <div class="conversation-head"><div class="assistant-avatar"><span class="brand-mark small"><i></i><i></i><i></i><i></i></span></div><div><strong>Sightline</strong><span id="assistantMood">Ready to help</span></div><span class="conversation-rule"></span><span class="live-chip" id="liveChip"><i></i> LIVE</span></div>
         <div class="conversation-body" id="conversationBody" aria-live="polite">
-          <div class="message assistant-message" id="welcomeMessage"><span class="message-mark">✳</span><p>Hi. Say “Hey Sightline” to ask me something, or type a follow-up below.</p></div>
+          <div class="message assistant-message" id="welcomeMessage"><span class="message-mark">✳</span><p>Hi. I’ll answer questions I hear while listening. Add your background below so I can tailor my help.</p></div>
         </div>
         <div class="conversation-foot"><span class="sound-bars" id="soundBars"><i></i><i></i><i></i><i></i><i></i></span><span id="listeningText">Live audio stays on this device.</span><button class="memory-open" id="memoryOpen">Saved notes <span id="memoryCount">0</span></button></div>
         <form class="ask-form" id="askForm"><input id="askInput" autocomplete="off" placeholder="Ask a follow-up or ask what to say…" aria-label="Ask a follow-up question"><button type="submit" id="askButton">Ask <span>↗</span></button></form>
         <div class="memory-panel" id="memoryPanel" hidden><div class="memory-panel-head"><strong>Your saved notes</strong><button type="button" id="memoryClose" aria-label="Close saved notes">×</button></div><div id="memoryList" class="memory-list"></div><form id="memoryForm" class="memory-add"><input id="memoryInput" placeholder="A fact you want Sightline to remember…" maxlength="1200" aria-label="New saved note"><button type="submit">Save note</button></form></div>
+      </section>
+
+      <section class="knowledge-card" aria-label="Your knowledge for Sightline">
+        <div class="knowledge-heading"><div><span class="knowledge-kicker">YOUR CONTEXT</span><h2>What should I know about you?</h2></div><span class="local-badge">SAVED ON THIS DEVICE</span></div>
+        <p>Share your role, projects, goals, preferences, or facts you want me to use when I help you respond.</p>
+        <form id="knowledgeForm" class="knowledge-form"><textarea id="knowledgeInput" rows="3" maxlength="10000" placeholder="For example: I’m a project manager at… My current priorities are… I prefer replies that…" aria-label="Background information for Sightline"></textarea><button type="submit">Save to my knowledge <span>↗</span></button></form>
       </section>
 
       <div class="controls">

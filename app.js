@@ -18,6 +18,8 @@ const askInput = document.querySelector("#askInput");
 const memoryPanel = document.querySelector("#memoryPanel");
 const memoryList = document.querySelector("#memoryList");
 const memoryCount = document.querySelector("#memoryCount");
+const knowledgeForm = document.querySelector("#knowledgeForm");
+const knowledgeInput = document.querySelector("#knowledgeInput");
 
 let socket;
 let microphone;
@@ -32,6 +34,7 @@ let transcriptParagraph;
 let liveTranscript = "";
 let history = [];
 let thinking = false;
+let answerQueue = Promise.resolve();
 
 function showError(message) {
   errorBanner.textContent = message;
@@ -77,12 +80,23 @@ function resample(input, fromRate, toRate) {
   return output;
 }
 
+function soundsLikeQuestion(text) {
+  const value = text.trim().replace(/^["'“”‘’\s]+/, "");
+  if (/[?？]\s*["'”’)]*$/.test(value)) return true;
+  return /^(?:what|where|when|why|who|whom|whose|which|how|is|are|am|was|were|do|does|did|can|could|would|will|should|may|might|have|has|had|anyone|anybody|somebody|someone)\b/i.test(value)
+    || /^(?:what about|how about|any thoughts|any questions|does anyone|can someone|would anyone)\b/i.test(value);
+}
+
+function queueAnswer(question, showQuestion = true) {
+  answerQueue = answerQueue.then(() => askSightline(question, showQuestion)).catch(() => {});
+}
+
 function onAudio(data) {
   if (data.type === "ready") {
     statusText.textContent = "Listening · local models";
     statusOrb.classList.add("active");
     assistantMood.textContent = "Keeping up with the conversation";
-    listeningText.textContent = "Say “Hey Sightline” to ask a question. Transcript stays local.";
+    listeningText.textContent = "Detected questions are answered automatically. Transcript stays local.";
     liveChip.classList.add("visible");
     soundBars.classList.add("active");
     cameraButton.disabled = false;
@@ -110,7 +124,9 @@ function onAudio(data) {
         addMessage("I saved that to your local notes.", "assistant");
       }
     } else if (query && /^(?:hey\s+)?sightline\b/i.test(text)) {
-      void askSightline(query, false);
+      queueAnswer(query, false);
+    } else if (soundsLikeQuestion(text)) {
+      queueAnswer(text, false);
     }
   }
   if (data.type === "error") showError(data.message || "Local transcription stopped.");
@@ -182,7 +198,7 @@ async function getCameraFrame() {
 
 async function askSightline(question, showQuestion = true) {
   const trimmed = question.trim();
-  if (!trimmed || thinking) return;
+  if (!trimmed) return;
   thinking = true;
   errorBanner.hidden = true;
   if (showQuestion) addMessage(trimmed, "user");
@@ -329,7 +345,13 @@ function stopListening() {
 startButton.addEventListener("click", startListening);
 stopButton.addEventListener("click", stopListening);
 cameraButton.addEventListener("click", toggleCamera);
-askForm.addEventListener("submit", (event) => { event.preventDefault(); void askSightline(askInput.value); });
+askForm.addEventListener("submit", (event) => { event.preventDefault(); queueAnswer(askInput.value); });
+knowledgeForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const note = knowledgeInput.value.trim();
+  if (!note) return;
+  void saveMemory(note).then(() => { knowledgeInput.value = ""; });
+});
 document.querySelector("#memoryOpen").addEventListener("click", () => { memoryPanel.hidden = !memoryPanel.hidden; });
 document.querySelector("#memoryClose").addEventListener("click", () => { memoryPanel.hidden = true; });
 document.querySelector("#memoryForm").addEventListener("submit", (event) => {
