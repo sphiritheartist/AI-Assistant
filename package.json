@@ -4,6 +4,7 @@
   "private": true,
   "description": "An open-source local meeting and conversation copilot",
   "author": "Sphiritheartist",
+  "license": "MIT",
   "main": "desktop.js",
   "type": "module",
   "scripts": {
