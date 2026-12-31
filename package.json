@@ -46,6 +46,7 @@
     "files": [
       "app.js",
       "desktop.js",
+      "preload.cjs",
       "index.html",
       "knowledge.css",
       "local.css",

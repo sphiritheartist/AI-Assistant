@@ -26,9 +26,24 @@ const voiceEnrollButton = document.querySelector("#voiceEnrollButton");
 const voiceForgetButton = document.querySelector("#voiceForgetButton");
 const voiceStatus = document.querySelector("#voiceStatus");
 const topNote = document.querySelector("#topNote");
+const compactToggle = document.querySelector("#compactToggle");
 
 if (new URLSearchParams(location.search).has("desktop")) {
-  topNote.append(document.createTextNode(" · Alt+Shift+S hides or restores Sightline"));
+  topNote.append(document.createTextNode(" · Alt+Shift+S hides/restores · Alt+Shift+C compact"));
+  compactToggle.hidden = false;
+  compactToggle.title = "Switch between the full app and the compact overlay (Alt+Shift+C)";
+  compactToggle.addEventListener("click", async () => {
+    try {
+      document.body.classList.toggle("compact-overlay", await window.sightlineDesktop.toggleCompact());
+      compactToggle.textContent = document.body.classList.contains("compact-overlay") ? "Expand" : "Compact overlay";
+    } catch {
+      showError("Could not change the desktop overlay size.");
+    }
+  });
+  window.sightlineDesktop.onCompactMode((compact) => {
+    document.body.classList.toggle("compact-overlay", compact);
+    compactToggle.textContent = compact ? "Expand" : "Compact overlay";
+  });
 }
 
 let socket;
@@ -251,11 +266,15 @@ function onAudio(data) {
     liveTranscript = `${liveTranscript} ${text}`.trim().slice(-12000);
     appendHistory("transcript", text);
     const transcript = addMessage(text, "user", true);
-    const speaker = source === "computer" ? "other" : data.speaker;
-    if (speaker === "you" || speaker === "other") {
+    const speaker = data.speaker === "you"
+      ? "you"
+      : source === "computer" ? data.speaker && data.speaker !== "unknown" ? data.speaker : "other" : data.speaker;
+    if (speaker && speaker !== "unknown") {
       const label = document.createElement("span");
       label.className = "speaker-label";
-      label.textContent = speaker === "you" ? "You" : meetingPrompt ? "Question · other speaker" : "Other speaker";
+      const speakerName = /^speaker-(\d+)$/.exec(speaker);
+      const displayName = speaker === "you" ? "You" : speakerName ? `Speaker ${speakerName[1]}` : "Other speaker";
+      label.textContent = speaker === "you" ? displayName : meetingPrompt ? `Question · ${displayName.toLowerCase()}` : displayName;
       transcript.parentElement.insertBefore(label, transcript);
     }
     const query = text.replace(/^(?:hey\s+)?sightline[,:\s-]*/i, "").trim();
@@ -272,7 +291,7 @@ function onAudio(data) {
       queueAnswer(query, false);
     } else {
       const now = Date.now();
-      if (speaker === "other" && meetingPrompt) pendingMeetingQuestionUntil = now + 45000;
+      if (speaker !== "you" && speaker !== "unknown" && meetingPrompt) pendingMeetingQuestionUntil = now + 45000;
       const userAnswering = speaker === "you" && now < pendingMeetingQuestionUntil;
       if (userAnswering) {
         pendingMeetingQuestionUntil = 0;
@@ -370,6 +389,9 @@ async function toggleCamera() {
     if (sharedAudioTrack && audioContext && processor) {
       sharedAudioSocket = new WebSocket(`ws://${location.host}/asr`);
       sharedAudioSocket.binaryType = "arraybuffer";
+      sharedAudioSocket.addEventListener("open", () => {
+        sharedAudioSocket?.send(JSON.stringify({ type: "source", source: "computer" }));
+      }, { once: true });
       sharedAudioSocket.addEventListener("message", ({ data }) => {
         try { onAudio({ ...JSON.parse(data), source: "computer" }); } catch { /* Ignore malformed local speech events. */ }
       });

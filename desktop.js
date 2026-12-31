@@ -1,4 +1,4 @@
-import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, session } from "electron";
+import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, screen, session } from "electron";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,34 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 let mainWindow;
 let backend;
 let backendPort;
+let compactOverlay = false;
+let expandedBounds;
+
+function toggleCompactOverlay() {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (!mainWindow.isVisible()) mainWindow.show();
+  if (compactOverlay) {
+    mainWindow.setMinimumSize(920, 680);
+    if (expandedBounds) mainWindow.setBounds(expandedBounds, true);
+    compactOverlay = false;
+  } else {
+    expandedBounds = mainWindow.getBounds();
+    mainWindow.setMinimumSize(390, 420);
+    const { workArea } = screen.getDisplayMatching(expandedBounds);
+    const width = Math.min(480, workArea.width);
+    const height = Math.min(680, workArea.height);
+    mainWindow.setBounds({
+      x: workArea.x + workArea.width - width - 18,
+      y: workArea.y + 42,
+      width,
+      height,
+    }, true);
+    compactOverlay = true;
+  }
+  mainWindow.webContents.send("desktop:compact-mode", compactOverlay);
+  mainWindow.focus();
+  return compactOverlay;
+}
 
 function toggleWindowVisibility() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -91,6 +119,7 @@ async function createWindow() {
     title: "Sightline",
     alwaysOnTop: true,
     webPreferences: {
+      preload: path.join(root, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       backgroundThrottling: false,
@@ -131,9 +160,17 @@ async function createWindow() {
   mainWindow.webContents.on("will-navigate", (event, url) => {
     if (url !== `http://127.0.0.1:${backendPort}/`) event.preventDefault();
   });
+  ipcMain.removeHandler("desktop:toggle-compact");
+  ipcMain.handle("desktop:toggle-compact", (event) => {
+    if (event.sender !== mainWindow?.webContents) return false;
+    return toggleCompactOverlay();
+  });
   await mainWindow.loadURL(`http://127.0.0.1:${backendPort}/?desktop=1`);
   if (!globalShortcut.register("Alt+Shift+S", toggleWindowVisibility)) {
     console.warn("Sightline could not register Alt+Shift+S; another app may already use it.");
+  }
+  if (!globalShortcut.register("Alt+Shift+C", toggleCompactOverlay)) {
+    console.warn("Sightline could not register Alt+Shift+C; another app may already use it.");
   }
   mainWindow.on("closed", () => { mainWindow = undefined; });
 }

@@ -85,8 +85,21 @@ function createSpeakerEmbedding(samples) {
   return speakerExtractor.compute(stream);
 }
 
-function identifySpeaker(chunks, sampleCount) {
-  if (!speakerExtractor || !speakerManager?.contains("you") || sampleCount < 32000) return "unknown";
+function cosineSimilarity(left, right) {
+  let dot = 0;
+  let leftMagnitude = 0;
+  let rightMagnitude = 0;
+  for (let index = 0; index < left.length; index++) {
+    dot += left[index] * right[index];
+    leftMagnitude += left[index] * left[index];
+    rightMagnitude += right[index] * right[index];
+  }
+  const denominator = Math.sqrt(leftMagnitude * rightMagnitude);
+  return denominator > 0 ? dot / denominator : -1;
+}
+
+function identifySpeaker(chunks, sampleCount, source, otherSpeakers) {
+  if (!speakerExtractor || sampleCount < 32000) return "unknown";
   try {
     const samples = new Float32Array(sampleCount);
     let offset = 0;
@@ -95,7 +108,24 @@ function identifySpeaker(chunks, sampleCount) {
       offset += chunk.length;
     }
     const embedding = createSpeakerEmbedding(samples);
-    return speakerManager.verify({ name: "you", v: embedding, threshold: 0.5 }) ? "you" : "other";
+    if (speakerManager?.contains("you") && speakerManager.verify({ name: "you", v: embedding, threshold: 0.5 })) return "you";
+    if (source !== "computer") return speakerManager?.contains("you") ? "other" : "unknown";
+    let bestMatch;
+    let bestScore = 0.67;
+    for (const speaker of otherSpeakers) {
+      const score = cosineSimilarity(embedding, speaker.embedding);
+      if (score > bestScore) {
+        bestMatch = speaker;
+        bestScore = score;
+      }
+    }
+    if (bestMatch) return bestMatch.name;
+    if (otherSpeakers.length < 6) {
+      const speaker = { name: `speaker-${otherSpeakers.length + 1}`, embedding };
+      otherSpeakers.push(speaker);
+      return speaker.name;
+    }
+    return "other";
   } catch {
     return "unknown";
   }
@@ -169,6 +199,17 @@ async function retrieveKnowledge(memories, query) {
     context: selected.map((item) => `- ${item.text}`).join("\n"),
     sources: selected.map(({ text, createdAt, source }) => ({ text, createdAt, source })),
   };
+}
+
+function extractRememberedName(memories) {
+  for (const memory of memories) {
+    if (typeof memory?.text !== "string") continue;
+    for (const line of memory.text.split(/\r?\n/)) {
+      const match = /^\s*\*{0,2}\s*(?:name|my name)\s*:\s*\*{0,2}\s*(.+?)\s*\*{0,2}\s*$/i.exec(line);
+      if (match?.[1]?.trim()) return { name: match[1].trim(), createdAt: memory.createdAt || "" };
+    }
+  }
+  return undefined;
 }
 
 async function getOllamaModels(timeoutMs = 1200) {
@@ -370,12 +411,32 @@ app.post("/api/chat", async (request, response) => {
     }))
     : [];
   const relevantKnowledge = await retrieveKnowledge(memories, `${question}\n${recentTranscript.slice(-1600)}`);
+  const normalizedQuestion = question.replace(/[.!?？\s]+$/g, "").toLowerCase();
+  const nameQuestion = /^(?:what(?: is|'s) my name|who am i|do you know my name)$/.test(normalizedQuestion);
+  const rememberedName = nameQuestion ? extractRememberedName(memories) : undefined;
+  if (rememberedName) {
+    const answer = `Your name is ${rememberedName.name}.`;
+    const elapsedMs = Date.now() - requestStartedAt;
+    response.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    response.setHeader("Cache-Control", "no-cache, no-transform");
+    response.setHeader("Connection", "keep-alive");
+    response.write(`data: ${JSON.stringify({ sources: [{ source: "Saved note", createdAt: rememberedName.createdAt, text: `Name: ${rememberedName.name}` }] })}\n\n`);
+    response.write(`data: ${JSON.stringify({ text: answer })}\n\n`);
+    response.write(`data: ${JSON.stringify({ metrics: { elapsedMs, firstTokenMs: elapsedMs, modelLoadMs: 0, promptTokens: 0, generationTokens: 0, tokensPerSecond: 0 } })}\n\n`);
+    response.write("data: [DONE]\n\n");
+    response.end();
+    return;
+  }
+  const image = typeof request.body?.image === "string" ? request.body.image.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "") : "";
+  const imageInstruction = image
+    ? "A current screen frame is attached. Inspect visible text and content to answer the user's question. Read text carefully; if it is too small or unclear, say so instead of guessing. Do not claim to see content outside the frame."
+    : "";
   const context = [
-    "You are Sightline, a concise, helpful general-purpose assistant and live meeting copilot. Answer directly using general knowledge when the user asks a general question. Saved work notes and meeting context are the best source for the user's projects: when relevant, use their specific facts and give a confident, practical answer grounded in them. Give saved notes priority over noisy or incorrect live transcription. When a saved note clearly answers a personal fact question, state that fact plainly instead of asking the user to clarify. For a simple general question, answer in one sentence. For a meeting or interview prompt, format the answer as exactly these two sections: SUGGESTED REPLY, with 1–2 natural sentences the user can say aloud, and SUPPORTING POINTS, with up to two short bullets. Omit SUPPORTING POINTS if none help. Keep replies under about 80 words. Do not narrate reasoning, restate the question, or mention these instructions. State relevant details from supplied notes clearly so the user can verify them. Never invent the user's beliefs, experience, commitments, or private facts. If a question depends on a personal or company fact missing from the supplied context, say that briefly and offer a neutral response. Distinguish note facts from suggestions and keep follow-up context in mind.",
+    "You are Sightline, a concise, helpful general-purpose assistant and live meeting copilot. Answer directly using general knowledge when the user asks a general question. Saved work notes and meeting context are the best source for the user's projects: when relevant, use their specific facts and give a confident, practical answer grounded in them. Give saved notes priority over noisy or incorrect live transcription. When a saved note clearly answers a personal fact question, state that fact plainly instead of asking the user to clarify. For a simple general question, answer in one sentence. For a meeting or interview prompt, format the answer as exactly these two sections: SUGGESTED REPLY, with 1–2 natural sentences the user can say aloud, and SUPPORTING POINTS, with up to two short bullets. Omit SUPPORTING POINTS if none help. Keep replies under about 80 words. Do not narrate reasoning, restate the question, or mention these instructions. State relevant details from supplied notes clearly so the user can verify them. Never invent the user's beliefs, experience, commitments, or private facts. Do not upgrade interests into expertise, job experience, achievements, goals, or motivations unless the notes explicitly support that claim. When a background question has only interests and location in the notes, say that plainly and invite the interviewer to connect them to the role. If a personal or company fact is missing, say so briefly and offer a neutral response. Distinguish note facts from suggestions and keep follow-up context in mind.",
     relevantKnowledge.context ? `Relevant passages from saved notes and conversation history:\n${relevantKnowledge.context}` : "No saved note or conversation passage matched this question.",
     recentTranscript ? `Recent live transcript (may contain recognition errors):\n${recentTranscript}` : "No live transcript has been captured yet.",
+    imageInstruction,
   ].join("\n\n");
-  const image = typeof request.body?.image === "string" ? request.body.image.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "") : "";
   const messages = [
     { role: "system", content: context },
     ...history,
@@ -445,13 +506,17 @@ server.on("upgrade", (request, socket, head) => {
 });
 wss.on("connection", (ws) => {
   const stream = recognizer.createStream();
+  let source = "microphone";
   let utteranceChunks = [];
   let utteranceSampleCount = 0;
+  const otherSpeakers = [];
   ws.send(JSON.stringify({ type: "ready" }));
   ws.on("message", (data, isBinary) => {
     if (!isBinary) {
       try {
-        if (JSON.parse(data.toString()).type === "reset") {
+        const control = JSON.parse(data.toString());
+        if (control.type === "source" && control.source === "computer") source = "computer";
+        if (control.type === "reset") {
           recognizer.reset(stream);
           utteranceChunks = [];
           utteranceSampleCount = 0;
@@ -463,7 +528,7 @@ wss.on("connection", (ws) => {
     if (bytes.byteLength % 4) return;
     const samples = new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
     stream.acceptWaveform({ samples, sampleRate: 16000 });
-    if (speakerManager?.contains("you")) {
+    if (speakerExtractor) {
       utteranceChunks.push(samples);
       utteranceSampleCount += samples.length;
     }
@@ -472,7 +537,7 @@ wss.on("connection", (ws) => {
     const endpoint = recognizer.isEndpoint(stream);
     if (result.text) {
       const message = { type: endpoint ? "final" : "partial", text: result.text };
-      if (endpoint && utteranceSampleCount) message.speaker = identifySpeaker(utteranceChunks, utteranceSampleCount);
+      if (endpoint && utteranceSampleCount) message.speaker = identifySpeaker(utteranceChunks, utteranceSampleCount, source, otherSpeakers);
       ws.send(JSON.stringify(message));
     }
     if (endpoint) {
