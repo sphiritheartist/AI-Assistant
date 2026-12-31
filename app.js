@@ -409,6 +409,13 @@ async function checkStatus() {
   try {
     const response = await fetch("/api/status");
     const state = await response.json();
+    if (state.ollamaStarting) {
+      statusText.textContent = "Starting local Ollama…";
+      statusOrb.classList.add("active");
+      errorBanner.hidden = true;
+      setTimeout(checkStatus, 2000);
+      return;
+    }
     if (state.warming && state.speech && state.ollama && state.modelLoaded) {
       statusText.textContent = "Warming local chat model…";
       statusOrb.classList.add("active");
@@ -420,7 +427,7 @@ async function checkStatus() {
       statusText.textContent = "Setup needed · local models";
       statusOrb.classList.remove("active");
       if (!state.speech) showError("Install the local speech model with setup-model.ps1, then restart Sightline.");
-      else if (!state.ollama) showError("Start Ollama and run: ollama pull gemma3:4b");
+      else if (!state.ollama) showError(state.ollamaStartError ? `Could not start Ollama automatically. Start it with ollama serve. ${state.ollamaStartError}` : "Sightline could not reach Ollama. Start it with ollama serve.");
       else if (!state.modelLoaded) showError(`Ollama is running, but ${state.model} is not installed. In PowerShell, run: ollama pull ${state.model}`);
     } else {
       statusText.textContent = "Ready · local models loaded";

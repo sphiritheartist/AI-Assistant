@@ -2,6 +2,7 @@ import express from "express";
 import { WebSocketServer } from "ws";
 import sherpaOnnx from "sherpa-onnx-node";
 import { createServer } from "node:http";
+import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -16,7 +17,8 @@ const modelDir = process.env.SHERPA_MODEL_DIR || path.join(root, "models", "sher
 const dataDir = process.env.SIGHTLINE_DATA_DIR || path.join(root, "data");
 const memoryPath = path.join(dataDir, "memories.json");
 const historyPath = path.join(dataDir, "conversation-history.jsonl");
-const model = process.env.OLLAMA_MODEL || "gemma3:4b";
+const model = process.env.OLLAMA_MODEL || "qwen2.5:1.5b";
+const visionModel = process.env.OLLAMA_VISION_MODEL || "gemma3:4b";
 const { OnlineRecognizer } = sherpaOnnx;
 
 app.use(express.json({ limit: "128mb" }));
@@ -26,6 +28,9 @@ let recognizer;
 let modelWarm = false;
 let modelWarmup;
 let warmupAttempted = false;
+let ollamaStartAttempted = false;
+let ollamaProcess;
+let ollamaStartError = "";
 try {
   recognizer = new OnlineRecognizer({
     featConfig: { sampleRate: 16000, featureDim: 80 },
@@ -102,12 +107,12 @@ async function retrieveKnowledge(memories, query) {
   const seen = new Set();
   let used = 0;
   for (const candidate of candidates) {
-    if (terms.length && candidate.score === 0 && selected.length >= 3) break;
+    if (terms.length && candidate.score === 0) continue;
     const key = candidate.text.slice(0, 180).toLowerCase();
     if (seen.has(key)) continue;
     const addition = `- ${candidate.text}`;
     if (used + addition.length > 6500) continue;
-    selected.push(addition);
+    selected.push(candidate);
     seen.add(key);
     used += addition.length;
     if (selected.length >= 12) break;
@@ -118,17 +123,48 @@ async function retrieveKnowledge(memories, query) {
   };
 }
 
-app.get("/api/status", async (_request, response) => {
-  let ollama = false;
-  let modelLoaded = false;
+async function getOllamaModels(timeoutMs = 1200) {
   try {
-    const result = await fetch("http://127.0.0.1:11434/api/tags", { signal: AbortSignal.timeout(1200) });
-    ollama = result.ok;
-    if (result.ok) {
-      const data = await result.json();
-      modelLoaded = Array.isArray(data.models) && data.models.some((item) => item.name === model || item.model === model);
+    const result = await fetch("http://127.0.0.1:11434/api/tags", { signal: AbortSignal.timeout(timeoutMs) });
+    if (!result.ok) return undefined;
+    const data = await result.json();
+    return Array.isArray(data.models) ? data.models : [];
+  } catch { return undefined; }
+}
+
+async function ensureOllamaServer() {
+  let models = await getOllamaModels();
+  if (models) return models;
+  if (!ollamaStartAttempted) {
+    ollamaStartAttempted = true;
+    try {
+      ollamaProcess = spawn(process.env.OLLAMA_EXECUTABLE || "ollama", ["serve"], {
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      ollamaProcess.once("error", (error) => { ollamaStartError = error.message; ollamaProcess = undefined; });
+      ollamaProcess.once("exit", (code) => {
+        if (code && code !== 0) ollamaStartError = `Ollama exited with code ${code}.`;
+        ollamaProcess = undefined;
+      });
+    } catch (error) {
+      ollamaStartError = error.message;
     }
-  } catch { /* Ollama is optional while the server starts. */ }
+  }
+  for (let attempt = 0; attempt < 20; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    models = await getOllamaModels(500);
+    if (models) return models;
+    if (ollamaStartError) break;
+  }
+  return undefined;
+}
+
+app.get("/api/status", async (_request, response) => {
+  const ollamaModels = await ensureOllamaServer();
+  const ollama = Boolean(ollamaModels);
+  const modelLoaded = ollama && ollamaModels.some((item) => item.name === model || item.model === model);
+  const visionModelLoaded = ollama && ollamaModels.some((item) => item.name === visionModel || item.model === visionModel);
   if (modelLoaded && !warmupAttempted) {
     warmupAttempted = true;
     modelWarmup = fetch("http://127.0.0.1:11434/api/generate", {
@@ -137,7 +173,7 @@ app.get("/api/status", async (_request, response) => {
       body: JSON.stringify({ model, prompt: "", stream: false, keep_alive: "30m", options: { num_ctx: 4096, num_predict: 1 } }),
     }).then((result) => { modelWarm = result.ok; }).catch(() => {}).finally(() => { modelWarmup = undefined; });
   }
-  response.json({ speech: Boolean(recognizer), ollama, modelLoaded, warming: Boolean(modelWarmup), model });
+  response.json({ speech: Boolean(recognizer), ollama, ollamaStarting: !ollama && Boolean(ollamaProcess), ollamaStartError, modelLoaded, visionModelLoaded, warming: Boolean(modelWarmup), model, visionModel });
 });
 
 app.get("/api/memory", async (_request, response) => {
@@ -245,6 +281,7 @@ app.post("/api/chat", async (request, response) => {
   const requestStartedAt = Date.now();
   const question = String(request.body?.question || "").trim().slice(0, 4000);
   if (!question) return response.status(400).json({ error: "Ask a question first." });
+  if (modelWarmup) await modelWarmup;
   const memories = await readMemories();
   const recentTranscript = String(request.body?.transcript || "").slice(-5000);
   const history = Array.isArray(request.body?.history)
@@ -255,7 +292,7 @@ app.post("/api/chat", async (request, response) => {
     : [];
   const relevantKnowledge = await retrieveKnowledge(memories, `${question}\n${recentTranscript.slice(-1600)}`);
   const context = [
-    "You are Sightline, a concise, helpful general-purpose assistant and live meeting copilot. Answer the user's question directly using your general knowledge and reasoning even when there are no saved notes or live transcript. Saved work notes and meeting context are the best source for the user's projects: when relevant, use their specific facts and give a confident, practical answer grounded in those notes. For live meeting questions or requests for input, lead with a natural 1–2 sentence reply the user can say aloud, then give at most three brief supporting points. Keep the full answer under about 120 words unless asked for more. State relevant details from the supplied notes clearly so the user can verify them. Never invent the user's beliefs, experience, commitments, or private facts. If a question depends on a personal or company fact missing from the supplied context, say that briefly and offer a neutral response; answer general knowledge questions normally. Distinguish facts in the notes from suggestions and keep follow-up context in mind.",
+    "You are Sightline, a concise, helpful general-purpose assistant and live meeting copilot. Answer directly using general knowledge when the user asks a general question. Saved work notes and meeting context are the best source for the user's projects: when relevant, use their specific facts and give a confident, practical answer grounded in them. For a simple general question, answer in one sentence. For a live meeting prompt, lead with a natural 1–2 sentence reply the user can say aloud, then give at most two brief supporting points. Keep replies under about 80 words. Do not narrate reasoning, restate the question, or mention these instructions. State relevant details from supplied notes clearly so the user can verify them. Never invent the user's beliefs, experience, commitments, or private facts. If a question depends on a personal or company fact missing from the supplied context, say that briefly and offer a neutral response. Distinguish note facts from suggestions and keep follow-up context in mind.",
     relevantKnowledge.context ? `Relevant passages from saved notes and conversation history:\n${relevantKnowledge.context}` : "No saved note or conversation passage matched this question.",
     recentTranscript ? `Recent live transcript (may contain recognition errors):\n${recentTranscript}` : "No live transcript has been captured yet.",
   ].join("\n\n");
@@ -265,15 +302,16 @@ app.post("/api/chat", async (request, response) => {
     ...history,
     { role: "user", content: question, ...(image ? { images: [image] } : {}) },
   ];
+  const requestModel = image ? visionModel : model;
   try {
     const upstream = await fetch("http://127.0.0.1:11434/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages, stream: true, keep_alive: "30m", options: { temperature: 0.3, num_ctx: 4096, num_predict: 192 } }),
+      body: JSON.stringify({ model: requestModel, messages, stream: true, keep_alive: "30m", options: { temperature: 0.25, num_ctx: 4096, num_predict: 128 } }),
     });
     if (!upstream.ok) {
       const detail = await upstream.text();
-      return response.status(502).json({ error: detail.includes("not found") ? `Ollama model ${model} is missing. Run: ollama pull ${model}` : "Ollama could not answer. Check that it is running." });
+      return response.status(502).json({ error: detail.includes("not found") ? `Ollama model ${requestModel} is missing. Run: ollama pull ${requestModel}` : "Ollama could not answer. Check that it is running." });
     }
     response.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     response.setHeader("Cache-Control", "no-cache, no-transform");
