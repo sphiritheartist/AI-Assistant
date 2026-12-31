@@ -30,4 +30,4 @@ Saved knowledge and the conversation archive persist in the local `data` folder,
 
 ## License and third-party components
 
-Sightline's original source code is licensed under the MIT License; see [LICENSE](LICENSE). This license does not replace the separate terms for bundled dependencies or downloaded speech and AI models. Review each component's upstream license before redistributing it. `package.json` is marked private to prevent accidental publication of the application as an npm package; it does not restrict use of the source under the MIT License.
+Sightline's original source code is licensed under the MIT License; see [LICENSE](LICENSE). Bundled model and library licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Ollama and its chat or vision models are installed or downloaded separately and retain their own terms. `package.json` is marked private to prevent accidental publication of the application as an npm package; it does not restrict use of the source under the MIT License.

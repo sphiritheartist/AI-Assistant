@@ -50,6 +50,7 @@
       "knowledge.css",
       "local.css",
       "LICENSE",
+      "THIRD_PARTY_NOTICES.md",
       "server.js",
       "styles.css",
       "package.json"
