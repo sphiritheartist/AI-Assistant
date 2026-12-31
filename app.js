@@ -342,6 +342,13 @@ async function checkStatus() {
   try {
     const response = await fetch("/api/status");
     const state = await response.json();
+    if (state.warming && state.speech && state.ollama && state.modelLoaded) {
+      statusText.textContent = "Warming local chat model…";
+      statusOrb.classList.add("active");
+      errorBanner.hidden = true;
+      setTimeout(checkStatus, 3000);
+      return;
+    }
     if (!state.speech || !state.ollama || !state.modelLoaded) {
       statusText.textContent = "Setup needed · local models";
       statusOrb.classList.remove("active");

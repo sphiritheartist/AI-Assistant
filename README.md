@@ -16,7 +16,7 @@ Sightline automatically answers detected questions and meeting prompts while it 
 
 ## Local model details
 
-- Chat and image understanding: Ollama `gemma3:4b` (about 3.4 GB). This machine has 4 GB of GPU memory, so generation may also use system RAM and can be slower than a cloud model. The app keeps context at 8K tokens to limit memory use.
+- Chat and image understanding: Ollama `gemma3:4b` (about 3.4 GB). This machine has 4 GB of GPU memory, so generation may also use system RAM and can be slower than a cloud model. The app warms the installed model when opened, keeps it loaded for 30 minutes after use, and limits chat context to 4K tokens for quicker replies.
 - Live transcription: sherpa-onnx streaming Zipformer. Its small English-only int8 model runs locally on CPU.
 - Spoken answers use the browser’s available speech synthesis voice.
 - No API key or cloud model account is used. The one-time model downloads need internet access; inference works locally afterward.

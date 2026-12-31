@@ -22,6 +22,9 @@ app.use(express.json({ limit: "12mb" }));
 app.use(express.static(root, { index: "index.html" }));
 
 let recognizer;
+let modelWarm = false;
+let modelWarmup;
+let warmupAttempted = false;
 try {
   recognizer = new OnlineRecognizer({
     featConfig: { sampleRate: 16000, featureDim: 80 },
@@ -121,7 +124,15 @@ app.get("/api/status", async (_request, response) => {
       modelLoaded = Array.isArray(data.models) && data.models.some((item) => item.name === model || item.model === model);
     }
   } catch { /* Ollama is optional while the server starts. */ }
-  response.json({ speech: Boolean(recognizer), ollama, modelLoaded, model });
+  if (modelLoaded && !warmupAttempted) {
+    warmupAttempted = true;
+    modelWarmup = fetch("http://127.0.0.1:11434/api/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, prompt: "", stream: false, keep_alive: "30m", options: { num_ctx: 4096, num_predict: 1 } }),
+    }).then((result) => { modelWarm = result.ok; }).catch(() => {}).finally(() => { modelWarmup = undefined; });
+  }
+  response.json({ speech: Boolean(recognizer), ollama, modelLoaded, warming: Boolean(modelWarmup), model });
 });
 
 app.get("/api/memory", async (_request, response) => {
@@ -186,11 +197,11 @@ app.post("/api/chat", async (request, response) => {
   const question = String(request.body?.question || "").trim().slice(0, 4000);
   if (!question) return response.status(400).json({ error: "Ask a question first." });
   const memories = await readMemories();
-  const recentTranscript = String(request.body?.transcript || "").slice(-12000);
+  const recentTranscript = String(request.body?.transcript || "").slice(-5000);
   const history = Array.isArray(request.body?.history)
-    ? request.body.history.slice(-12).map(({ role, content }) => ({
+    ? request.body.history.slice(-6).map(({ role, content }) => ({
       role: role === "assistant" ? "assistant" : "user",
-      content: String(content || "").slice(0, 4000),
+      content: String(content || "").slice(0, 1800),
     }))
     : [];
   const relevantKnowledge = await retrieveKnowledge(memories, `${question}\n${recentTranscript.slice(-1600)}`);
@@ -209,7 +220,7 @@ app.post("/api/chat", async (request, response) => {
     const upstream = await fetch("http://127.0.0.1:11434/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages, stream: true, options: { temperature: 0.35, num_ctx: 8192 } }),
+      body: JSON.stringify({ model, messages, stream: true, keep_alive: "30m", options: { temperature: 0.3, num_ctx: 4096, num_predict: 192 } }),
     });
     if (!upstream.ok) {
       const detail = await upstream.text();
