@@ -12,7 +12,7 @@ Sightline is a local conversation copilot. It streams microphone audio to a loca
 
 Use **Share camera** only when you want Sightline to answer a visual question. The camera preview remains on your computer; one frame is sent to the local Ollama model with your next question.
 
-Sightline automatically answers detected questions while it listens; there is no wake phrase or extra ask step. It transcribes other speech into the conversation view. Type follow-up questions in the box. Use the visible **What should I know about you?** form to save up to 1,000,000 characters of background or project history per entry. Sightline searches saved text locally and puts relevant passages into the model context for each answer. Select **Save note** beside any transcript line for details you want available in future sessions. Saved notes can be reviewed and removed under **Saved notes**.
+Sightline automatically answers detected questions while it listens; there is no wake phrase or extra ask step. It transcribes other speech into the conversation view and appends each transcript, typed question, and answer to a local history archive. Type follow-up questions in the box. Use the visible **What should I know about you?** form to save up to 1,000,000 characters of background or project history per entry. Sightline searches saved text and archived conversations locally for relevant passages. Select **Save note** beside any transcript line for details you want available in future sessions. Use **Download a backup** to export your saved knowledge and history.
 
 ## Local model details
 
@@ -21,4 +21,4 @@ Sightline automatically answers detected questions while it listens; there is no
 - Spoken answers use the browser’s available speech synthesis voice.
 - No API key or cloud model account is used. The one-time model downloads need internet access; inference works locally afterward.
 
-The local transcript is kept in the browser session. Only notes explicitly saved by you persist across restarts, in `data/memories.json`.
+Saved knowledge and the conversation archive persist in the local `data` folder, which is excluded from Git. Export a backup before moving to another device or reinstalling the app.

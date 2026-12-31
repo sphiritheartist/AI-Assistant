@@ -41,6 +41,17 @@ function showError(message) {
   errorBanner.hidden = false;
 }
 
+function appendHistory(kind, text) {
+  if (!text?.trim()) return;
+  void fetch("/api/history", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind, text }),
+  }).then((response) => {
+    if (!response.ok) showError("Sightline couldn’t save this conversation entry to local history.");
+  }).catch(() => showError("Sightline couldn’t reach its local history store."));
+}
+
 function addMessage(text, kind = "assistant", saveable = false) {
   const row = document.createElement("div");
   row.className = `message ${kind}-message`;
@@ -115,6 +126,7 @@ function onAudio(data) {
     transcriptParagraph = undefined;
     if (!text) return;
     liveTranscript = `${liveTranscript} ${text}`.trim().slice(-12000);
+    appendHistory("transcript", text);
     addMessage(text, "user", true);
     const query = text.replace(/^(?:hey\s+)?sightline[,:\s-]*/i, "").trim();
     if (/^(?:hey\s+)?sightline\b/i.test(text) && /^remember\b/i.test(query)) {
@@ -203,6 +215,7 @@ async function askSightline(question, showQuestion = true) {
   thinking = true;
   errorBanner.hidden = true;
   if (showQuestion) addMessage(trimmed, "user");
+  if (showQuestion) appendHistory("question", trimmed);
   const answer = addMessage("", "assistant");
   assistantMood.textContent = "Thinking locally";
   try {
@@ -238,6 +251,7 @@ async function askSightline(question, showQuestion = true) {
       }
     }
     history.push({ role: "user", content: trimmed }, { role: "assistant", content: fullAnswer });
+    if (fullAnswer) appendHistory("answer", fullAnswer);
     history = history.slice(-12);
     if (fullAnswer && "speechSynthesis" in window) {
       const utterance = new SpeechSynthesisUtterance(fullAnswer);
@@ -278,8 +292,8 @@ async function loadMemories() {
     const row = document.createElement("div");
     row.className = "memory-row";
     const text = document.createElement("span");
-    text.textContent = entry.text.length > 240 ? `${entry.text.slice(0, 240)}…` : entry.text;
-    text.title = entry.text.length > 240 ? "Open this note in the knowledge box to review the full text." : entry.text;
+    text.textContent = entry.length > entry.text.length ? `${entry.text}… (${entry.length.toLocaleString()} characters)` : entry.text;
+    text.title = "Included in Sightline’s local knowledge search";
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "Remove";
@@ -368,6 +382,18 @@ document.querySelector("#memoryForm").addEventListener("submit", (event) => {
   const text = field.value;
   void saveMemory(text).then(() => { field.value = ""; });
 });
-document.querySelector("#helpButton").addEventListener("click", () => showError("Say “Hey Sightline” followed by a question, or type a follow-up. Use Save note to keep a fact for future sessions."));
+document.querySelector("#helpButton").addEventListener("click", () => showError("While listening, I answer detected questions automatically. Add long-term background in the knowledge box. Live conversations are archived locally, and you can download a backup."));
+document.querySelector("#exportButton").addEventListener("click", async () => {
+  try {
+    const response = await fetch("/api/export");
+    if (!response.ok) throw new Error("Backup export failed.");
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `sightline-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch { showError("Could not download your local backup."); }
+});
 void loadMemories();
 void checkStatus();

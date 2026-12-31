@@ -2,6 +2,8 @@ import express from "express";
 import { WebSocketServer } from "ws";
 import sherpaOnnx from "sherpa-onnx-node";
 import { createServer } from "node:http";
+import { createReadStream } from "node:fs";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import fs from "node:fs/promises";
@@ -12,6 +14,7 @@ const port = Number(process.env.PORT || 3000);
 const root = path.dirname(fileURLToPath(import.meta.url));
 const modelDir = process.env.SHERPA_MODEL_DIR || path.join(root, "models", "sherpa-onnx-streaming-zipformer-small-bilingual-zh-en-2023-02-16");
 const memoryPath = path.join(root, "data", "memories.json");
+const historyPath = path.join(root, "data", "conversation-history.jsonl");
 const model = process.env.OLLAMA_MODEL || "gemma3:4b";
 const { OnlineRecognizer } = sherpaOnnx;
 
@@ -51,12 +54,12 @@ async function readMemories() {
   }
 }
 
-function retrieveKnowledge(memories, query) {
+async function retrieveKnowledge(memories, query) {
   const stopWords = new Set("about above after again against all also am an and any are as at be because been before being below between both but by can could did do does doing down during each few for from further had has have having he her here hers herself him himself his how i if in into is it its itself just me more most my myself no nor not of off on once only or other our ours ourselves out over own same she should so some such than that the their theirs them themselves then there these they this those through to too under until up very was we were what when where which while who whom why will with would you your yours yourself yourselves anyone anybody somebody someone hey sightline maybe think tell help answer say know need want use into based according please explain give find about make do does is are have can could should would what where why how who which when save notes".split(/\s+/));
-  const terms = [...new Set((query.toLowerCase().match(/[a-z0-9']{3,}/g) || []).filter((word) => !stopWords.has(word)))].slice(-80);
+  const terms = [...new Set((query.toLowerCase().match(/[a-z0-9']{3,}/g) || []).filter((word) => !stopWords.has(word)))].slice(-24);
   const candidates = [];
-  memories.forEach((memory, memoryIndex) => {
-    const text = String(memory.text || "");
+  function addText(text, createdAt = "") {
+    text = String(text || "");
     const step = 520;
     const span = 700;
     for (let offset = 0; offset < text.length; offset += step) {
@@ -64,10 +67,32 @@ function retrieveKnowledge(memories, query) {
       if (!chunk) continue;
       let score = 0;
       for (const term of terms) if (chunk.toLowerCase().includes(term)) score += 1;
-      candidates.push({ text: chunk, score, memoryIndex, offset });
+      const candidate = { text: chunk, score, createdAt, offset };
+      if (candidates.length < 80) candidates.push(candidate);
+      else {
+        let worstIndex = 0;
+        for (let i = 1; i < candidates.length; i++) {
+          const a = candidates[i];
+          const b = candidates[worstIndex];
+          if (a.score < b.score || (a.score === b.score && a.createdAt < b.createdAt)) worstIndex = i;
+        }
+        const worst = candidates[worstIndex];
+        if (candidate.score > worst.score || (candidate.score === worst.score && candidate.createdAt > worst.createdAt)) candidates[worstIndex] = candidate;
+      }
     }
-  });
-  candidates.sort((a, b) => b.score - a.score || a.memoryIndex - b.memoryIndex || a.offset - b.offset);
+  }
+  for (const memory of memories) addText(memory.text, memory.createdAt || "");
+  try {
+    const lines = createInterface({ input: createReadStream(historyPath), crlfDelay: Infinity });
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        const item = JSON.parse(line);
+        addText(item.text, item.createdAt || "");
+      } catch { /* Ignore an incomplete archive line. */ }
+    }
+  } catch { /* A first-run user has no archived conversations yet. */ }
+  candidates.sort((a, b) => b.score - a.score || b.createdAt.localeCompare(a.createdAt) || a.offset - b.offset);
   const selected = [];
   const seen = new Set();
   let used = 0;
@@ -94,7 +119,15 @@ app.get("/api/status", async (_request, response) => {
   response.json({ speech: Boolean(recognizer), ollama, model });
 });
 
-app.get("/api/memory", async (_request, response) => response.json(await readMemories()));
+app.get("/api/memory", async (_request, response) => {
+  const memories = await readMemories();
+  response.json(memories.map(({ id, text, createdAt }) => ({
+    id,
+    text: String(text || "").slice(0, 240),
+    length: String(text || "").length,
+    createdAt,
+  })));
+});
 app.post("/api/memory", async (request, response) => {
   const text = String(request.body?.text || "").trim().slice(0, 1_000_000);
   if (!text) return response.status(400).json({ error: "Add a note first." });
@@ -106,13 +139,42 @@ app.post("/api/memory", async (request, response) => {
   memories.unshift(entry);
   await fs.mkdir(path.dirname(memoryPath), { recursive: true });
   await fs.writeFile(memoryPath, JSON.stringify(memories.slice(0, 100), null, 2), "utf8");
-  response.status(201).json(entry);
+  response.status(201).json({ id: entry.id, length: entry.text.length, createdAt: entry.createdAt });
 });
 app.delete("/api/memory/:id", async (request, response) => {
   const memories = (await readMemories()).filter((item) => item.id !== request.params.id);
   await fs.mkdir(path.dirname(memoryPath), { recursive: true });
   await fs.writeFile(memoryPath, JSON.stringify(memories, null, 2), "utf8");
   response.json({ ok: true });
+});
+
+app.post("/api/history", async (request, response) => {
+  const text = String(request.body?.text || "").trim().slice(0, 20000);
+  if (!text) return response.status(400).json({ error: "History text is empty." });
+  const kind = ["transcript", "question", "answer"].includes(request.body?.kind) ? request.body.kind : "transcript";
+  const entry = { id: crypto.randomUUID(), kind, text, createdAt: new Date().toISOString() };
+  await fs.mkdir(path.dirname(historyPath), { recursive: true });
+  await fs.appendFile(historyPath, `${JSON.stringify(entry)}\n`, "utf8");
+  response.status(201).json({ ok: true, id: entry.id });
+});
+
+app.get("/api/export", async (_request, response) => {
+  response.setHeader("Content-Type", "application/json; charset=utf-8");
+  response.setHeader("Content-Disposition", `attachment; filename="sightline-backup-${new Date().toISOString().slice(0, 10)}.json"`);
+  response.write(`{"format":"sightline-local-backup-v1","exportedAt":${JSON.stringify(new Date().toISOString())},"memories":${JSON.stringify(await readMemories())},"history":[`);
+  try {
+    const lines = createInterface({ input: createReadStream(historyPath), crlfDelay: Infinity });
+    let first = true;
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        const item = JSON.parse(line);
+        response.write(`${first ? "" : ","}${JSON.stringify(item)}`);
+        first = false;
+      } catch { /* Skip a damaged line and continue the backup. */ }
+    }
+  } catch { /* Export saved notes even before conversation history exists. */ }
+  response.end("]}");
 });
 
 app.post("/api/chat", async (request, response) => {
@@ -126,7 +188,7 @@ app.post("/api/chat", async (request, response) => {
       content: String(content || "").slice(0, 4000),
     }))
     : [];
-  const relevantKnowledge = retrieveKnowledge(memories, `${question}\n${recentTranscript.slice(-1600)}`);
+  const relevantKnowledge = await retrieveKnowledge(memories, `${question}\n${recentTranscript.slice(-1600)}`);
   const context = [
     "You are Sightline, a concise, helpful live conversation copilot. The user may be listening to a live discussion. If the transcript contains a question, answer it automatically and offer a concise response the user could say. Use the saved user notes and discussion context to tailor the suggestion. Never invent the user's beliefs, experience, commitments, or private facts. If important personal context is missing, state the gap briefly and offer a neutral reply. Distinguish what was actually said from your suggestions. Keep follow-up context in mind.",
     relevantKnowledge ? `Relevant passages from the user's saved knowledge:\n${relevantKnowledge}` : "No saved user notes yet.",
