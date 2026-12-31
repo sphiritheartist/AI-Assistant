@@ -25,6 +25,11 @@ const knowledgeInput = document.querySelector("#knowledgeInput");
 const voiceEnrollButton = document.querySelector("#voiceEnrollButton");
 const voiceForgetButton = document.querySelector("#voiceForgetButton");
 const voiceStatus = document.querySelector("#voiceStatus");
+const topNote = document.querySelector("#topNote");
+
+if (new URLSearchParams(location.search).has("desktop")) {
+  topNote.append(document.createTextNode(" · Alt+Shift+S hides or restores Sightline"));
+}
 
 let socket;
 let microphone;

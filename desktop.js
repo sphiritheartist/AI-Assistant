@@ -1,4 +1,4 @@
-import { app, BrowserWindow, desktopCapturer, dialog, session } from "electron";
+import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, session } from "electron";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,16 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 let mainWindow;
 let backend;
 let backendPort;
+
+function toggleWindowVisibility() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isVisible()) {
+    mainWindow.hide();
+  } else {
+    mainWindow.show();
+    mainWindow.focus();
+  }
+}
 
 const hasInstanceLock = app.requestSingleInstanceLock();
 if (!hasInstanceLock) app.quit();
@@ -79,12 +89,17 @@ async function createWindow() {
     minWidth: 920,
     minHeight: 680,
     title: "Sightline",
+    alwaysOnTop: true,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
       backgroundThrottling: false,
     },
   });
+  // Adapted from OpenCluely's Electron v1 window manager (Apache-2.0):
+  // keep the copilot above meeting apps and request OS capture exclusion.
+  mainWindow.setAlwaysOnTop(true);
+  mainWindow.setContentProtection(true);
   session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
     if (!mainWindow || request.securityOrigin !== `http://127.0.0.1:${backendPort}` || !request.userGesture) {
       callback(null);
@@ -116,7 +131,10 @@ async function createWindow() {
   mainWindow.webContents.on("will-navigate", (event, url) => {
     if (url !== `http://127.0.0.1:${backendPort}/`) event.preventDefault();
   });
-  await mainWindow.loadURL(`http://127.0.0.1:${backendPort}/`);
+  await mainWindow.loadURL(`http://127.0.0.1:${backendPort}/?desktop=1`);
+  if (!globalShortcut.register("Alt+Shift+S", toggleWindowVisibility)) {
+    console.warn("Sightline could not register Alt+Shift+S; another app may already use it.");
+  }
   mainWindow.on("closed", () => { mainWindow = undefined; });
 }
 
@@ -129,7 +147,14 @@ if (hasInstanceLock) {
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) void createWindow();
   });
+  app.on("second-instance", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
   app.on("before-quit", () => {
+    globalShortcut.unregisterAll();
     if (backend && !backend.killed) backend.kill();
   });
   app.on("window-all-closed", () => app.quit());

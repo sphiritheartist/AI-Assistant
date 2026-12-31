@@ -51,6 +51,7 @@
       "local.css",
       "LICENSE",
       "THIRD_PARTY_NOTICES.md",
+      "licenses/OPENCLUELY_V1_APACHE_LICENSE",
       "server.js",
       "styles.css",
       "package.json"
