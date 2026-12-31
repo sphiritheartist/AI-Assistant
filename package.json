@@ -14,8 +14,10 @@
     "desktop:installer": "electron-builder --win nsis"
   },
   "dependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
     "express": "^5.1.0",
     "sherpa-onnx-node": "^1.12.23",
+    "tesseract.js": "^7.0.0",
     "ws": "^8.18.3"
   },
   "devDependencies": {

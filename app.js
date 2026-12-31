@@ -55,6 +55,9 @@ let cameraStream;
 let sharedAudioSource;
 let sharedAudioProcessor;
 let sharedAudioSocket;
+let ocrWorkerPromise;
+let activeOcrJobs = 0;
+let closeOcrWhenIdle = false;
 const partialStreams = new Map();
 let elapsedTimer;
 let startedAt;
@@ -370,6 +373,8 @@ function releaseCamera() {
   sharedAudioSource = undefined;
   cameraStream?.getTracks().forEach((track) => track.stop());
   cameraStream = undefined;
+  if (activeOcrJobs) closeOcrWhenIdle = true;
+  else shutdownOcrWorker();
   cameraPreview.srcObject = null;
   cameraFrame.classList.remove("video-active");
   cameraButton.querySelector("span:last-child").textContent = "Share screen";
@@ -431,13 +436,49 @@ function shouldUseVisualContext(question) {
 }
 
 async function getSharedScreenFrame() {
-  if (!cameraStream || !cameraPreview.videoWidth) return "";
+  if (!cameraStream || !cameraPreview.videoWidth) return undefined;
   const canvas = document.createElement("canvas");
   const scale = Math.min(1, 1600 / cameraPreview.videoWidth);
   canvas.width = Math.round(cameraPreview.videoWidth * scale);
   canvas.height = Math.round(cameraPreview.videoHeight * scale);
   canvas.getContext("2d").drawImage(cameraPreview, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL("image/jpeg", 0.9);
+  return { canvas, image: canvas.toDataURL("image/jpeg", 0.9) };
+}
+
+function shutdownOcrWorker() {
+  const current = ocrWorkerPromise;
+  ocrWorkerPromise = undefined;
+  closeOcrWhenIdle = false;
+  if (current) void current.then((worker) => worker.terminate()).catch(() => {});
+}
+
+async function extractSharedScreenText(image) {
+  if (!window.Tesseract?.createWorker) throw new Error("Local OCR is unavailable.");
+  activeOcrJobs++;
+  if (!ocrWorkerPromise) {
+    ocrWorkerPromise = window.Tesseract.createWorker("eng", 1, {
+      workerPath: "/node_modules/tesseract.js/dist/worker.min.js",
+      corePath: "/node_modules/tesseract.js-core",
+      langPath: "/node_modules/@tesseract.js-data/eng/4.0.0",
+      gzip: true,
+      workerBlobURL: false,
+    }).catch((error) => {
+      ocrWorkerPromise = undefined;
+      throw error;
+    });
+  }
+  try {
+    const worker = await ocrWorkerPromise;
+    const result = await worker.recognize(image);
+    return String(result.data.text || "").trim().slice(0, 12000);
+  } finally {
+    activeOcrJobs--;
+    if (closeOcrWhenIdle && !activeOcrJobs) shutdownOcrWorker();
+  }
+}
+
+function prefersScreenText(question) {
+  return /\b(?:read|transcribe|extract (?:the )?text|what does (?:this|it) say|what(?:'s| is) written|summari[sz]e (?:this|the) (?:document|page|slide|screen)|answer (?:the )?questions? from (?:this|the) (?:document|slide|page))\b/i.test(question);
 }
 
 async function askSightline(question, showQuestion = true) {
@@ -451,10 +492,25 @@ async function askSightline(question, showQuestion = true) {
   assistantMood.textContent = "Thinking locally";
   answer.textContent = "Connecting to the local model…";
   try {
+    const hasVisualQuestion = Boolean(cameraStream && shouldUseVisualContext(trimmed));
+    let image = "";
+    let screenText = "";
+    if (hasVisualQuestion) {
+      answer.textContent = "Reading your shared screen locally…";
+      const frame = getSharedScreenFrame();
+      image = frame?.image || "";
+      try {
+        if (frame) screenText = await extractSharedScreenText(frame.canvas);
+      } catch (error) {
+        console.warn("Sightline's local screen OCR failed; trying the vision model.", error.message);
+      }
+      if (screenText.length >= 8 && prefersScreenText(trimmed)) image = "";
+      answer.textContent = image ? "Checking the screen with your local vision model…" : "Answering from local screen text…";
+    }
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question: trimmed, transcript: liveTranscript, history, image: cameraStream && shouldUseVisualContext(trimmed) ? await getSharedScreenFrame() : "" }),
+      body: JSON.stringify({ question: trimmed, transcript: liveTranscript, history, image, screenText }),
     });
     if (!response.ok) {
       const error = await response.json();
