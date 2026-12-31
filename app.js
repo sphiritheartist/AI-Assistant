@@ -1,0 +1,343 @@
+const startButton = document.querySelector("#startButton");
+const stopButton = document.querySelector("#stopButton");
+const cameraButton = document.querySelector("#cameraButton");
+const cameraPreview = document.querySelector("#cameraPreview");
+const cameraFrame = document.querySelector("#cameraFrame");
+const statusText = document.querySelector("#statusText");
+const statusOrb = document.querySelector("#statusOrb");
+const cameraStateText = document.querySelector("#cameraStateText");
+const listeningText = document.querySelector("#listeningText");
+const assistantMood = document.querySelector("#assistantMood");
+const conversationBody = document.querySelector("#conversationBody");
+const errorBanner = document.querySelector("#errorBanner");
+const soundBars = document.querySelector("#soundBars");
+const liveChip = document.querySelector("#liveChip");
+const frameTime = document.querySelector("#frameTime");
+const askForm = document.querySelector("#askForm");
+const askInput = document.querySelector("#askInput");
+const memoryPanel = document.querySelector("#memoryPanel");
+const memoryList = document.querySelector("#memoryList");
+const memoryCount = document.querySelector("#memoryCount");
+
+let socket;
+let microphone;
+let audioContext;
+let processor;
+let silentGain;
+let cameraStream;
+let elapsedTimer;
+let startedAt;
+let partialLine;
+let transcriptParagraph;
+let liveTranscript = "";
+let history = [];
+let thinking = false;
+
+function showError(message) {
+  errorBanner.textContent = message;
+  errorBanner.hidden = false;
+}
+
+function addMessage(text, kind = "assistant", saveable = false) {
+  const row = document.createElement("div");
+  row.className = `message ${kind}-message`;
+  if (kind === "assistant") {
+    const mark = document.createElement("span");
+    mark.className = "message-mark";
+    mark.textContent = "✳";
+    row.append(mark);
+  }
+  const paragraph = document.createElement("p");
+  paragraph.textContent = text;
+  row.append(paragraph);
+  if (saveable) {
+    const save = document.createElement("button");
+    save.className = "save-transcript";
+    save.type = "button";
+    save.textContent = "Save note";
+    save.addEventListener("click", () => void saveMemory(text));
+    row.append(save);
+  }
+  conversationBody.append(row);
+  conversationBody.scrollTop = conversationBody.scrollHeight;
+  return paragraph;
+}
+
+function resample(input, fromRate, toRate) {
+  if (fromRate === toRate) return new Float32Array(input);
+  const ratio = fromRate / toRate;
+  const length = Math.floor(input.length / ratio);
+  const output = new Float32Array(length);
+  for (let i = 0; i < length; i++) {
+    const position = i * ratio;
+    const left = Math.floor(position);
+    const fraction = position - left;
+    output[i] = input[left] * (1 - fraction) + (input[Math.min(left + 1, input.length - 1)] || 0) * fraction;
+  }
+  return output;
+}
+
+function onAudio(data) {
+  if (data.type === "ready") {
+    statusText.textContent = "Listening · local models";
+    statusOrb.classList.add("active");
+    assistantMood.textContent = "Keeping up with the conversation";
+    listeningText.textContent = "Say “Hey Sightline” to ask a question. Transcript stays local.";
+    liveChip.classList.add("visible");
+    soundBars.classList.add("active");
+    cameraButton.disabled = false;
+    return;
+  }
+  if (data.type === "partial") {
+    if (!transcriptParagraph) transcriptParagraph = addMessage("", "user");
+    transcriptParagraph.textContent = data.text;
+    conversationBody.scrollTop = conversationBody.scrollHeight;
+    partialLine = data.text;
+  }
+  if (data.type === "final") {
+    const text = (data.text || partialLine || "").trim();
+    if (transcriptParagraph?.parentElement) transcriptParagraph.parentElement.remove();
+    partialLine = "";
+    transcriptParagraph = undefined;
+    if (!text) return;
+    liveTranscript = `${liveTranscript} ${text}`.trim().slice(-12000);
+    addMessage(text, "user", true);
+    const query = text.replace(/^(?:hey\s+)?sightline[,:\s-]*/i, "").trim();
+    if (/^(?:hey\s+)?sightline\b/i.test(text) && /^remember\b/i.test(query)) {
+      const note = query.replace(/^remember\b[,:\s-]*/i, "").trim();
+      if (note) {
+        void saveMemory(note);
+        addMessage("I saved that to your local notes.", "assistant");
+      }
+    } else if (query && /^(?:hey\s+)?sightline\b/i.test(text)) {
+      void askSightline(query, false);
+    }
+  }
+  if (data.type === "error") showError(data.message || "Local transcription stopped.");
+}
+
+async function startAudioPipeline() {
+  microphone = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+  socket = new WebSocket(`ws://${location.host}/asr`);
+  socket.binaryType = "arraybuffer";
+  await new Promise((resolve, reject) => {
+    socket.addEventListener("open", resolve, { once: true });
+    socket.addEventListener("error", () => reject(new Error("Could not connect to local speech recognition.")), { once: true });
+  });
+  socket.addEventListener("message", ({ data }) => {
+    try { onAudio(JSON.parse(data)); } catch { /* Ignore malformed local events. */ }
+  });
+  audioContext = new AudioContext();
+  const source = audioContext.createMediaStreamSource(microphone);
+  processor = audioContext.createScriptProcessor(4096, 1, 1);
+  silentGain = audioContext.createGain();
+  silentGain.gain.value = 0;
+  processor.onaudioprocess = (event) => {
+    if (socket?.readyState !== WebSocket.OPEN) return;
+    const samples = resample(event.inputBuffer.getChannelData(0), audioContext.sampleRate, 16000);
+    socket.send(samples.buffer);
+  };
+  source.connect(processor);
+  processor.connect(silentGain);
+  silentGain.connect(audioContext.destination);
+}
+
+function releaseCamera() {
+  cameraStream?.getTracks().forEach((track) => track.stop());
+  cameraStream = undefined;
+  cameraPreview.srcObject = null;
+  cameraFrame.classList.remove("video-active");
+  cameraButton.querySelector("span:last-child").textContent = "Share camera";
+  cameraStateText.textContent = "Camera not shared";
+}
+
+async function toggleCamera() {
+  if (cameraStream) {
+    releaseCamera();
+    return;
+  }
+  cameraButton.disabled = true;
+  try {
+    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
+    cameraPreview.srcObject = cameraStream;
+    cameraFrame.classList.add("video-active");
+    cameraButton.querySelector("span:last-child").textContent = "Stop camera";
+    cameraStateText.textContent = "Camera ready · local only";
+  } catch (error) {
+    showError(error.name === "NotAllowedError" ? "Camera access was blocked. Allow it in browser settings, then try again." : "Could not start the camera.");
+  } finally {
+    cameraButton.disabled = false;
+  }
+}
+
+async function getCameraFrame() {
+  if (!cameraStream || !cameraPreview.videoWidth) return "";
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(1, 1024 / cameraPreview.videoWidth);
+  canvas.width = Math.round(cameraPreview.videoWidth * scale);
+  canvas.height = Math.round(cameraPreview.videoHeight * scale);
+  canvas.getContext("2d").drawImage(cameraPreview, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", 0.72);
+}
+
+async function askSightline(question, showQuestion = true) {
+  const trimmed = question.trim();
+  if (!trimmed || thinking) return;
+  thinking = true;
+  errorBanner.hidden = true;
+  if (showQuestion) addMessage(trimmed, "user");
+  const answer = addMessage("", "assistant");
+  assistantMood.textContent = "Thinking locally";
+  try {
+    const response = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: trimmed, transcript: liveTranscript, history, image: await getCameraFrame() }),
+    });
+    if (!response.ok) {
+      const error = await response.json();
+      answer.textContent = error.error || "Local model could not answer.";
+      return;
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = "";
+    let fullAnswer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, { stream: true });
+      const packets = pending.split("\n\n");
+      pending = packets.pop() || "";
+      for (const packet of packets) {
+        const line = packet.split("\n").find((item) => item.startsWith("data: "));
+        if (!line) continue;
+        const payload = line.slice(6);
+        if (payload === "[DONE]") continue;
+        const item = JSON.parse(payload);
+        fullAnswer += item.text || "";
+        answer.textContent = fullAnswer;
+        conversationBody.scrollTop = conversationBody.scrollHeight;
+      }
+    }
+    history.push({ role: "user", content: trimmed }, { role: "assistant", content: fullAnswer });
+    history = history.slice(-12);
+    if (fullAnswer && "speechSynthesis" in window) {
+      const utterance = new SpeechSynthesisUtterance(fullAnswer);
+      utterance.rate = 1.06;
+      speechSynthesis.speak(utterance);
+    }
+  } catch {
+    answer.textContent = "I couldn’t reach the local model. Check that Ollama is running.";
+  } finally {
+    thinking = false;
+    assistantMood.textContent = socket?.readyState === WebSocket.OPEN ? "Here with you" : "Ready to help";
+    askInput.value = "";
+    askInput.focus();
+  }
+}
+
+async function saveMemory(text) {
+  try {
+    const response = await fetch("/api/memory", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+    if (!response.ok) throw new Error("Could not save that note.");
+    await loadMemories();
+    memoryPanel.hidden = false;
+  } catch { showError("Could not save the note on this device."); }
+}
+
+async function loadMemories() {
+  const response = await fetch("/api/memory");
+  const memories = await response.json();
+  memoryCount.textContent = String(memories.length);
+  memoryList.replaceChildren();
+  for (const entry of memories) {
+    const row = document.createElement("div");
+    row.className = "memory-row";
+    const text = document.createElement("span");
+    text.textContent = entry.text;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Remove";
+    remove.addEventListener("click", async () => { await fetch(`/api/memory/${entry.id}`, { method: "DELETE" }); await loadMemories(); });
+    row.append(text, remove);
+    memoryList.append(row);
+  }
+}
+
+async function checkStatus() {
+  try {
+    const response = await fetch("/api/status");
+    const state = await response.json();
+    if (!state.speech || !state.ollama) {
+      statusText.textContent = "Setup needed · local models";
+      statusOrb.classList.remove("active");
+      if (!state.speech) showError("Install the local speech model with setup-model.ps1, then restart Sightline.");
+      else if (!state.ollama) showError("Start Ollama and run: ollama pull gemma3:4b");
+    } else {
+      statusText.textContent = "Ready · local models loaded";
+      statusOrb.classList.add("active");
+      errorBanner.hidden = true;
+    }
+  } catch { statusText.textContent = "Local server unavailable"; }
+}
+
+async function startListening() {
+  startButton.disabled = true;
+  errorBanner.hidden = true;
+  statusText.textContent = "Starting local listening…";
+  try {
+    await startAudioPipeline();
+    stopButton.disabled = false;
+    startedAt = Date.now();
+    elapsedTimer = setInterval(() => {
+      const seconds = Math.floor((Date.now() - startedAt) / 1000);
+      frameTime.textContent = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+    }, 500);
+  } catch (error) {
+    stopListening();
+    showError(error.name === "NotAllowedError" ? "Microphone access was blocked. Allow it in browser settings, then try again." : error.message || "Could not start local listening.");
+  }
+}
+
+function stopListening() {
+  clearInterval(elapsedTimer);
+  elapsedTimer = undefined;
+  processor?.disconnect();
+  processor = undefined;
+  silentGain?.disconnect();
+  silentGain = undefined;
+  if (audioContext && audioContext.state !== "closed") void audioContext.close();
+  audioContext = undefined;
+  microphone?.getTracks().forEach((track) => track.stop());
+  microphone = undefined;
+  socket?.close();
+  socket = undefined;
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  statusText.textContent = "Ready · local models";
+  statusOrb.classList.remove("active");
+  assistantMood.textContent = "Ready to help";
+  listeningText.textContent = "Live audio stays on this device.";
+  soundBars.classList.remove("active");
+  liveChip.classList.remove("visible");
+  startButton.disabled = false;
+  stopButton.disabled = true;
+  cameraButton.disabled = true;
+  releaseCamera();
+}
+
+startButton.addEventListener("click", startListening);
+stopButton.addEventListener("click", stopListening);
+cameraButton.addEventListener("click", toggleCamera);
+askForm.addEventListener("submit", (event) => { event.preventDefault(); void askSightline(askInput.value); });
+document.querySelector("#memoryOpen").addEventListener("click", () => { memoryPanel.hidden = !memoryPanel.hidden; });
+document.querySelector("#memoryClose").addEventListener("click", () => { memoryPanel.hidden = true; });
+document.querySelector("#memoryForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const field = document.querySelector("#memoryInput");
+  const text = field.value;
+  void saveMemory(text).then(() => { field.value = ""; });
+});
+document.querySelector("#helpButton").addEventListener("click", () => showError("Say “Hey Sightline” followed by a question, or type a follow-up. Use Save note to keep a fact for future sessions."));
+void loadMemories();
+void checkStatus();
