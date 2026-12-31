@@ -150,7 +150,7 @@ function resample(input, fromRate, toRate) {
 function soundsLikeQuestion(text) {
   const value = text.trim().replace(/^["'“”‘’\s]+/, "");
   if (/[?？]\s*["'”’)]*$/.test(value)) return true;
-  return /^(?:what|where|when|why|who|whom|whose|which|how|is|are|am|was|were|do|does|did|can|could|would|will|should|may|might|have|has|had|anyone|anybody|somebody|someone)\b/i.test(value)
+  return /^(?:(?:what|where|when|why|who|whom|whose|which|how)\s+(?:is|are|am|was|were|do|does|did|can|could|would|will|should|may|might|have|has|had)|(?:what|where|when|why|who|whom|whose|which|how)\s+about|how\s+(?:many|much|long|far|often|old)|is|are|am|was|were|do|does|did|can|could|would|will|should|may|might|have|has|had|anyone|anybody|somebody|someone)\b/i.test(value)
     || /^(?:what about|how about|any thoughts|any feedback|any concerns|quick thoughts|thoughts on|feedback on|your take|your view|your opinion|can you weigh in|can i get your|could i get your|does anyone|can someone|would anyone|tell me|explain|describe|i wonder|i'd like your|i would like your|i'd love to hear|do you know|can you tell me|could you explain)\b/i.test(value);
 }
 
