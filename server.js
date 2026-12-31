@@ -198,6 +198,7 @@ app.get("/api/export", async (_request, response) => {
 });
 
 app.post("/api/chat", async (request, response) => {
+  const requestStartedAt = Date.now();
   const question = String(request.body?.question || "").trim().slice(0, 4000);
   if (!question) return response.status(400).json({ error: "Ask a question first." });
   const memories = await readMemories();
@@ -239,6 +240,7 @@ app.post("/api/chat", async (request, response) => {
     const reader = upstream.body.getReader();
     const decoder = new TextDecoder();
     let pending = "";
+    let firstTokenAt = 0;
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -249,8 +251,23 @@ app.post("/api/chat", async (request, response) => {
         if (!line.trim()) continue;
         try {
           const item = JSON.parse(line);
-          if (item.message?.content) response.write(`data: ${JSON.stringify({ text: item.message.content })}\n\n`);
-          if (item.done) response.write("data: [DONE]\n\n");
+          if (item.message?.content) {
+            if (!firstTokenAt) firstTokenAt = Date.now();
+            response.write(`data: ${JSON.stringify({ text: item.message.content })}\n\n`);
+          }
+          if (item.done) {
+            const generationSeconds = Number(item.eval_duration || 0) / 1e9;
+            const metrics = {
+              elapsedMs: Date.now() - requestStartedAt,
+              firstTokenMs: firstTokenAt ? firstTokenAt - requestStartedAt : null,
+              modelLoadMs: Math.round(Number(item.load_duration || 0) / 1e6),
+              promptTokens: Number(item.prompt_eval_count || 0),
+              generationTokens: Number(item.eval_count || 0),
+              tokensPerSecond: generationSeconds > 0 ? Number((Number(item.eval_count || 0) / generationSeconds).toFixed(1)) : null,
+            };
+            response.write(`data: ${JSON.stringify({ metrics })}\n\n`);
+            response.write("data: [DONE]\n\n");
+          }
         } catch { /* Skip an incomplete Ollama event. */ }
       }
     }

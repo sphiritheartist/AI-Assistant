@@ -110,6 +110,25 @@ function addAnswerContext(answer, sources) {
     details.append(empty);
   }
   answer.parentElement.append(details);
+  return details;
+}
+
+function addAnswerMetrics(answer, metrics) {
+  const details = answer.parentElement.querySelector(".answer-context");
+  if (!details) return;
+  const timing = document.createElement("small");
+  const parts = [];
+  if (Number.isFinite(metrics.firstTokenMs)) parts.push(`first text ${formatDuration(metrics.firstTokenMs)}`);
+  if (Number.isFinite(metrics.modelLoadMs)) parts.push(`model load ${formatDuration(metrics.modelLoadMs)}`);
+  if (Number.isFinite(metrics.tokensPerSecond)) parts.push(`${metrics.tokensPerSecond} tokens/sec`);
+  if (Number.isFinite(metrics.elapsedMs)) parts.push(`${formatDuration(metrics.elapsedMs)} total`);
+  timing.textContent = `Response timing · ${parts.join(" · ")}`;
+  timing.className = "answer-timing";
+  details.append(timing);
+}
+
+function formatDuration(milliseconds) {
+  return milliseconds < 1000 ? `${Math.round(milliseconds)} ms` : `${(milliseconds / 1000).toFixed(1)} s`;
 }
 
 function resample(input, fromRate, toRate) {
@@ -311,6 +330,7 @@ async function askSightline(question, showQuestion = true) {
           addAnswerContext(answer, item.sources);
           contextAdded = true;
         }
+        if (item.metrics) addAnswerMetrics(answer, item.metrics);
         fullAnswer += item.text || "";
         answer.textContent = fullAnswer;
         conversationBody.scrollTop = conversationBody.scrollHeight;
