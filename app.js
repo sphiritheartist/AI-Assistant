@@ -134,6 +134,54 @@ function addAnswerMetrics(answer, metrics) {
   details.append(timing);
 }
 
+function renderAssistantAnswer(answer, text) {
+  const normalized = text
+    .replace(/^\s*\*\*(SUGGESTED REPLY|SUPPORTING POINTS)\*\*\s*:?[ \t]*$/gim, "$1")
+    .replace(/^\s*(SUGGESTED REPLY|SUPPORTING POINTS)\s*:\s*/gim, "$1\n");
+  const sections = normalized.match(/^\s*SUGGESTED REPLY\s*:?\s*\r?\n([\s\S]*?)(?:\r?\n\s*SUPPORTING POINTS\s*:?\s*\r?\n([\s\S]*))?\s*$/i);
+  if (!sections) {
+    answer.textContent = text;
+    return text;
+  }
+  const replyText = sections[1].trim();
+  const row = answer.parentElement;
+  const context = row.querySelector(".answer-context");
+  answer.remove();
+  const reply = document.createElement("section");
+  reply.className = "answer-section suggested-reply";
+  const replyHeading = document.createElement("strong");
+  replyHeading.textContent = "Suggested reply";
+  const replyBody = document.createElement("p");
+  replyBody.textContent = replyText;
+  reply.append(replyHeading, replyBody);
+  row.insertBefore(reply, context || null);
+
+  const supportText = sections[2]?.trim();
+  if (supportText) {
+    const supporting = document.createElement("section");
+    supporting.className = "answer-section supporting-points";
+    const heading = document.createElement("strong");
+    heading.textContent = "Supporting points";
+    supporting.append(heading);
+    const points = supportText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (points.every((line) => /^(?:[-*•]|\d+[.)])\s+/.test(line))) {
+      const list = document.createElement("ul");
+      for (const point of points) {
+        const item = document.createElement("li");
+        item.textContent = point.replace(/^(?:[-*•]|\d+[.)])\s+/, "");
+        list.append(item);
+      }
+      supporting.append(list);
+    } else {
+      const body = document.createElement("p");
+      body.textContent = supportText;
+      supporting.append(body);
+    }
+    row.insertBefore(supporting, context || null);
+  }
+  return replyText || text;
+}
+
 function formatDuration(milliseconds) {
   return milliseconds < 1000 ? `${Math.round(milliseconds)} ms` : `${(milliseconds / 1000).toFixed(1)} s`;
 }
@@ -155,6 +203,7 @@ function resample(input, fromRate, toRate) {
 function soundsLikeQuestion(text) {
   const value = text.trim().replace(/^["'“”‘’\s]+/, "");
   if (/[?？]\s*["'”’)]*$/.test(value)) return true;
+  if (/\b(?:walk me (?:through|to) (?:your|my) background|walk me through|talk me through|take me through|tell me about|tell us about|tell me about a time|describe your background|what brought you|what led you|what made you|what is your background|what's your background)\b/i.test(value)) return true;
   return /^(?:(?:what|where|when|why|who|whom|whose|which|how)\s+(?:is|are|am|was|were|do|does|did|can|could|would|will|should|may|might|have|has|had)|(?:what|where|when|why|who|whom|whose|which|how)\s+about|how\s+(?:many|much|long|far|often|old)|is|are|am|was|were|do|does|did|can|could|would|will|should|may|might|have|has|had|anyone|anybody|somebody|someone)\b/i.test(value)
     || /^(?:what about|how about|any thoughts|any feedback|any concerns|quick thoughts|thoughts on|feedback on|your take|your view|your opinion|can you weigh in|can i get your|could i get your|does anyone|can someone|would anyone|tell me|explain|describe|i wonder|i'd like your|i would like your|i'd love to hear|do you know|can you tell me|could you explain)\b/i.test(value);
 }
@@ -186,37 +235,39 @@ function onAudio(data) {
     partialLine = "";
     transcriptParagraph = undefined;
     if (!text) return;
+    const meetingPrompt = soundsLikeQuestion(text);
+    const explicitlyAddressed = /^(?:hey\s+)?sightline\b/i.test(text);
     liveTranscript = `${liveTranscript} ${text}`.trim().slice(-12000);
     appendHistory("transcript", text);
     const transcript = addMessage(text, "user", true);
     if (data.speaker === "you" || data.speaker === "other") {
       const label = document.createElement("span");
       label.className = "speaker-label";
-      label.textContent = data.speaker === "you" ? "You" : "Other speaker";
+      label.textContent = data.speaker === "you" ? "You" : meetingPrompt ? "Question · other speaker" : "Other speaker";
       transcript.parentElement.insertBefore(label, transcript);
     }
     const query = text.replace(/^(?:hey\s+)?sightline[,:\s-]*/i, "").trim();
-    if (/^(?:hey\s+)?sightline\b/i.test(text) && /^remember\b/i.test(query)) {
+    if (explicitlyAddressed && /^remember\b/i.test(query)) {
       const note = query.replace(/^remember\b[,:\s-]*/i, "").trim();
       if (note) {
         void saveMemory(note).then((saved) => {
           if (saved) addMessage("I saved that to your local notes.", "assistant");
         });
       }
-    } else if (query && /^(?:hey\s+)?sightline\b/i.test(text)) {
+    } else if (query && explicitlyAddressed) {
       pendingMeetingQuestionUntil = 0;
       answeringMeetingUntil = 0;
       queueAnswer(query, false);
     } else {
       const now = Date.now();
-      if (data.speaker === "other" && soundsLikeQuestion(text)) pendingMeetingQuestionUntil = now + 45000;
+      if (data.speaker === "other" && meetingPrompt) pendingMeetingQuestionUntil = now + 45000;
       const userAnswering = data.speaker === "you" && now < pendingMeetingQuestionUntil;
       if (userAnswering) {
         pendingMeetingQuestionUntil = 0;
         answeringMeetingUntil = now + 15000;
       } else if (data.speaker === "you" && now < answeringMeetingUntil) {
         // Keep the rest of the user's answer from being treated as a follow-up question.
-      } else if (soundsLikeQuestion(text)) {
+      } else if (meetingPrompt) {
         queueAnswer(text, false);
       }
     }
@@ -284,9 +335,9 @@ function releaseCamera() {
   cameraStream = undefined;
   cameraPreview.srcObject = null;
   cameraFrame.classList.remove("video-active");
-  cameraButton.querySelector("span:last-child").textContent = "Share camera";
-  cameraStateText.textContent = "Camera not shared";
-  stageHint.textContent = "Camera frames are analyzed only when you ask a visual question.";
+  cameraButton.querySelector("span:last-child").textContent = "Share screen";
+  cameraStateText.textContent = "Screen not shared";
+  stageHint.textContent = "Screen frames are analyzed only when you ask a visual question.";
 }
 
 async function toggleCamera() {
@@ -296,32 +347,35 @@ async function toggleCamera() {
   }
   cameraButton.disabled = true;
   try {
-    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
+    cameraStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 1, max: 2 } }, audio: false });
     cameraPreview.srcObject = cameraStream;
+    await cameraPreview.play();
     cameraFrame.classList.add("video-active");
-    cameraButton.querySelector("span:last-child").textContent = "Stop camera";
-    cameraStateText.textContent = "Camera ready · local only";
-    stageHint.textContent = "Camera is on. Ask a visual question when you want Sightline to inspect one frame.";
+    cameraStream.getVideoTracks()[0]?.addEventListener("ended", releaseCamera, { once: true });
+    cameraButton.querySelector("span:last-child").textContent = "Stop sharing";
+    cameraStateText.textContent = "Screen shared · local only";
+    stageHint.textContent = "Your screen stays local. Ask a visual question when you want Sightline to inspect it.";
   } catch (error) {
-    showError(error.name === "NotAllowedError" ? "Camera access was blocked. Allow it in browser settings, then try again." : "Could not start the camera.");
+    if (cameraStream) releaseCamera();
+    showError(error.name === "NotAllowedError" ? "Screen sharing was cancelled or blocked. Allow screen sharing in browser settings, then try again." : "Could not start screen sharing.");
   } finally {
     cameraButton.disabled = false;
   }
 }
 
-function shouldUseCamera(question) {
+function shouldUseVisualContext(question) {
   const text = question.toLowerCase();
-  return /\b(camera|photo|picture|image|screen|screenshot|chart|graph|diagram|sign|label|colour|color|visual(?:ly)?|what do you see|what can you see|what is in|what's in|what is on|what's on|what does this say|read this|describe this|describe the|look at|pointing at|in front of me|wearing|holding)\b/.test(text);
+  return /\b(screen|screenshot|window|slide|presentation|document|page|chart|graph|diagram|photo|picture|image|visual(?:ly)?|what do you see|what can you see|can you see|what is in|what's in|what is on|what's on|what is this|what's this|what does this say|what does this show|what does it say|what is shown|what's shown|read this|read the screen|summari[sz]e this|analy[sz]e this|explain this|review this|inspect this|describe this|describe the|look at|inspect|based on this|according to this|help me answer this|how should i respond|what should i say|respond to this|on my screen|on the screen|this slide|this page|this document)\b/.test(text);
 }
 
-async function getCameraFrame() {
+async function getSharedScreenFrame() {
   if (!cameraStream || !cameraPreview.videoWidth) return "";
   const canvas = document.createElement("canvas");
-  const scale = Math.min(1, 1024 / cameraPreview.videoWidth);
+  const scale = Math.min(1, 1600 / cameraPreview.videoWidth);
   canvas.width = Math.round(cameraPreview.videoWidth * scale);
   canvas.height = Math.round(cameraPreview.videoHeight * scale);
   canvas.getContext("2d").drawImage(cameraPreview, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL("image/jpeg", 0.72);
+  return canvas.toDataURL("image/jpeg", 0.9);
 }
 
 async function askSightline(question, showQuestion = true) {
@@ -338,7 +392,7 @@ async function askSightline(question, showQuestion = true) {
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question: trimmed, transcript: liveTranscript, history, image: cameraStream && shouldUseCamera(trimmed) ? await getCameraFrame() : "" }),
+      body: JSON.stringify({ question: trimmed, transcript: liveTranscript, history, image: cameraStream && shouldUseVisualContext(trimmed) ? await getSharedScreenFrame() : "" }),
     });
     if (!response.ok) {
       const error = await response.json();
@@ -373,11 +427,12 @@ async function askSightline(question, showQuestion = true) {
       }
     }
     if (!fullAnswer) answer.textContent = "The local model returned no answer. Try asking again.";
+    const spokenReply = fullAnswer ? renderAssistantAnswer(answer, fullAnswer) : "";
     history.push({ role: "user", content: trimmed }, { role: "assistant", content: fullAnswer });
     if (fullAnswer) appendHistory("answer", fullAnswer);
     history = history.slice(-12);
-    if (fullAnswer && responseMode.value === "both" && "speechSynthesis" in window) {
-      const utterance = new SpeechSynthesisUtterance(fullAnswer);
+    if (spokenReply && responseMode.value === "both" && "speechSynthesis" in window) {
+      const utterance = new SpeechSynthesisUtterance(spokenReply);
       utterance.rate = 1.06;
       assistantSpeaking = true;
       if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "reset" }));

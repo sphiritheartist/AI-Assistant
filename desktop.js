@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, session } from "electron";
+import { app, BrowserWindow, desktopCapturer, dialog, session } from "electron";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -71,7 +71,7 @@ async function createWindow() {
     let origin = "";
     try { origin = new URL(details.requestingUrl || webContents.getURL()).origin; } catch { /* Deny invalid origins. */ }
     const localOrigin = `http://127.0.0.1:${backendPort}`;
-    callback(origin === localOrigin && ["media", "audioCapture", "videoCapture"].includes(permission));
+    callback(origin === localOrigin && ["media", "audioCapture", "videoCapture", "display-capture"].includes(permission));
   });
   mainWindow = new BrowserWindow({
     width: 1320,
@@ -84,6 +84,31 @@ async function createWindow() {
       nodeIntegration: false,
       backgroundThrottling: false,
     },
+  });
+  session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+    if (!mainWindow || request.securityOrigin !== `http://127.0.0.1:${backendPort}` || !request.userGesture) {
+      callback(null);
+      return;
+    }
+    try {
+      const sources = await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 }, fetchWindowIcons: false });
+      if (!sources.length) {
+        callback(null);
+        return;
+      }
+      const buttons = [...sources.map((source) => source.name.slice(0, 90)), "Cancel"];
+      const selected = await dialog.showMessageBox(mainWindow, {
+        type: "question",
+        title: "Share a screen or window",
+        message: "Choose what Sightline can inspect. The screen stays local; a frame is sent to the local model only for a visual question.",
+        buttons,
+        cancelId: sources.length,
+        defaultId: sources.length,
+      });
+      callback(selected.response < sources.length ? { video: sources[selected.response] } : null);
+    } catch {
+      callback(null);
+    }
   });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.webContents.on("will-navigate", (event, url) => {
