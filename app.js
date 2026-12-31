@@ -202,7 +202,7 @@ function onAudio(data) {
 }
 
 async function startAudioPipeline() {
-  microphone = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+  microphone = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true }, video: false });
   socket = new WebSocket(`ws://${location.host}/asr`);
   socket.binaryType = "arraybuffer";
   const activeSocket = socket;
