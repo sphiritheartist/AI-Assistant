@@ -286,7 +286,12 @@ wss.on("connection", (ws) => {
   const stream = recognizer.createStream();
   ws.send(JSON.stringify({ type: "ready" }));
   ws.on("message", (data, isBinary) => {
-    if (!isBinary) return;
+    if (!isBinary) {
+      try {
+        if (JSON.parse(data.toString()).type === "reset") recognizer.reset(stream);
+      } catch { /* Ignore unsupported control events. */ }
+      return;
+    }
     const bytes = Buffer.from(data);
     if (bytes.byteLength % 4) return;
     const samples = new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
