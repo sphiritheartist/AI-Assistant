@@ -2,7 +2,7 @@
   "name": "sightline-live-assistant",
   "version": "1.0.0",
   "private": true,
-  "description": "A private local meeting and conversation copilot",
+  "description": "An open-source local meeting and conversation copilot",
   "author": "Sphiritheartist",
   "main": "desktop.js",
   "type": "module",

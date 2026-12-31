@@ -27,3 +27,7 @@ Sightline automatically answers detected questions and meeting prompts while it 
 - No API key or cloud model account is used. The one-time model downloads need internet access; inference works locally afterward.
 
 Saved knowledge and the conversation archive persist in the local `data` folder, which is excluded from Git. Export a backup before moving to another device or reinstalling the app.
+
+## License and third-party components
+
+Sightline's original source code is licensed under the MIT License; see [LICENSE](LICENSE). This license does not replace the separate terms for bundled dependencies or downloaded speech and AI models. Review each component's upstream license before redistributing it. `package.json` is marked private to prevent accidental publication of the application as an npm package; it does not restrict use of the source under the MIT License.
