@@ -49,6 +49,7 @@
       "index.html",
       "knowledge.css",
       "local.css",
+      "LICENSE",
       "server.js",
       "styles.css",
       "package.json"
