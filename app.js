@@ -6,6 +6,7 @@ const cameraFrame = document.querySelector("#cameraFrame");
 const statusText = document.querySelector("#statusText");
 const statusOrb = document.querySelector("#statusOrb");
 const cameraStateText = document.querySelector("#cameraStateText");
+const stageHint = document.querySelector("#stageHint");
 const listeningText = document.querySelector("#listeningText");
 const assistantMood = document.querySelector("#assistantMood");
 const conversationBody = document.querySelector("#conversationBody");
@@ -262,6 +263,7 @@ function releaseCamera() {
   cameraFrame.classList.remove("video-active");
   cameraButton.querySelector("span:last-child").textContent = "Share camera";
   cameraStateText.textContent = "Camera not shared";
+  stageHint.textContent = "Camera frames are analyzed only when you ask a visual question.";
 }
 
 async function toggleCamera() {
@@ -276,11 +278,17 @@ async function toggleCamera() {
     cameraFrame.classList.add("video-active");
     cameraButton.querySelector("span:last-child").textContent = "Stop camera";
     cameraStateText.textContent = "Camera ready · local only";
+    stageHint.textContent = "Camera is on. Ask a visual question when you want Sightline to inspect one frame.";
   } catch (error) {
     showError(error.name === "NotAllowedError" ? "Camera access was blocked. Allow it in browser settings, then try again." : "Could not start the camera.");
   } finally {
     cameraButton.disabled = false;
   }
+}
+
+function shouldUseCamera(question) {
+  const text = question.toLowerCase();
+  return /\b(camera|photo|picture|image|screen|screenshot|chart|graph|diagram|sign|label|colour|color|visual(?:ly)?|what do you see|what can you see|what is in|what's in|what is on|what's on|what does this say|read this|describe this|describe the|look at|pointing at|in front of me|wearing|holding)\b/.test(text);
 }
 
 async function getCameraFrame() {
@@ -307,7 +315,7 @@ async function askSightline(question, showQuestion = true) {
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question: trimmed, transcript: liveTranscript, history, image: await getCameraFrame() }),
+      body: JSON.stringify({ question: trimmed, transcript: liveTranscript, history, image: cameraStream && shouldUseCamera(trimmed) ? await getCameraFrame() : "" }),
     });
     if (!response.ok) {
       const error = await response.json();

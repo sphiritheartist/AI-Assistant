@@ -47,7 +47,7 @@ try {
     decodingMethod: "greedy_search",
     enableEndpoint: true,
     rule1MinTrailingSilence: 2.4,
-    rule2MinTrailingSilence: 1.2,
+    rule2MinTrailingSilence: 0.8,
   });
   console.log("Loaded local streaming speech model");
 } catch (error) {
@@ -307,7 +307,7 @@ app.post("/api/chat", async (request, response) => {
     const upstream = await fetch("http://127.0.0.1:11434/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: requestModel, messages, stream: true, keep_alive: "30m", options: { temperature: 0.25, num_ctx: 4096, num_predict: 128 } }),
+      body: JSON.stringify({ model: requestModel, messages, stream: true, keep_alive: image ? "0" : "30m", options: { temperature: 0.25, num_ctx: 4096, num_predict: 128 } }),
     });
     if (!upstream.ok) {
       const detail = await upstream.text();
