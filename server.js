@@ -20,6 +20,7 @@ const memoryPath = path.join(dataDir, "memories.json");
 const historyPath = path.join(dataDir, "conversation-history.jsonl");
 const voiceProfilePath = path.join(dataDir, "voice-profile.json");
 const speakerModelPath = process.env.SHERPA_SPEAKER_MODEL_PATH || path.join(root, "models", "speaker", "nemo_en_titanet_small.onnx");
+const whisperModelDir = process.env.SHERPA_WHISPER_MODEL_DIR || path.join(root, "models", "sherpa-onnx-whisper-base.en");
 const model = process.env.OLLAMA_MODEL || "qwen2.5:1.5b";
 const visionModel = process.env.OLLAMA_VISION_MODEL || "gemma3:4b";
 const { OnlineRecognizer } = sherpaOnnx;
@@ -28,6 +29,8 @@ app.use(express.json({ limit: "128mb" }));
 app.use(express.static(root, { index: "index.html" }));
 
 let recognizer;
+let whisperRecognizer;
+let whisperQueue = Promise.resolve();
 let modelWarm = false;
 let modelWarmup;
 let warmupAttempted = false;
@@ -51,12 +54,34 @@ try {
     },
     decodingMethod: "greedy_search",
     enableEndpoint: true,
-    rule1MinTrailingSilence: 2.4,
-    rule2MinTrailingSilence: 0.8,
+    rule1MinTrailingSilence: 1.4,
+    rule2MinTrailingSilence: 0.6,
   });
   console.log("Loaded local streaming speech model");
 } catch (error) {
   console.warn("Speech model unavailable. Run setup-model.ps1.", error.message);
+}
+
+try {
+  const whisperEncoderPath = path.join(whisperModelDir, "base.en-encoder.int8.onnx");
+  const whisperDecoderPath = path.join(whisperModelDir, "base.en-decoder.int8.onnx");
+  const whisperTokensPath = path.join(whisperModelDir, "base.en-tokens.txt");
+  if ([whisperEncoderPath, whisperDecoderPath, whisperTokensPath].every(existsSync)) {
+    whisperRecognizer = new sherpaOnnx.OfflineRecognizer({
+      modelConfig: {
+        whisper: { encoder: whisperEncoderPath, decoder: whisperDecoderPath, language: "en", task: "transcribe" },
+        tokens: whisperTokensPath,
+        numThreads: 4,
+        provider: "cpu",
+      },
+    });
+    console.log("Loaded local Whisper transcript refinement model");
+  } else {
+    console.warn("Whisper refinement model unavailable. Run setup-model.ps1 to enable it.");
+  }
+} catch (error) {
+  whisperRecognizer = undefined;
+  console.warn("Whisper transcript refinement unavailable.", error.message);
 }
 
 try {
@@ -219,43 +244,50 @@ function buildIdentityReply(memories) {
   const notes = memories.map((memory) => String(memory?.text || "")).join("\n\n");
   if (!notes.trim()) return "I don’t have your saved profile in this desktop app yet. Import your Sightline backup or add your profile under “What should I know about you?” and I can give you a fuller answer.";
   const cleanFact = (value) => value?.trim().replace(/[.!?\s]+$/g, "");
-  const name = extractRememberedName(memories)?.name || "the name you use in your profile";
+  const name = extractRememberedName(memories)?.name || "the name I use professionally";
   const location = cleanFact(/^\s*\*{0,2}\s*Location\s*:\s*\*{0,2}\s*(.+?)\s*$/im.exec(notes)?.[1]);
+  const creativeIdentity = cleanFact(/^\s*\*{0,2}\s*Creative identity sometimes used\s*:\s*\*{0,2}\s*(.+?)\s*$/im.exec(notes)?.[1]);
   const currentRole = cleanFact(/^\s*\*{0,2}\s*Current position\s*:\s*\*{0,2}\s*(.+?)\s*$/im.exec(notes)?.[1]);
-  const training = /Simphiwe has (more than [^.]+? years of experience in ICT training at [^.]+\.)/i.exec(notes)?.[1]?.replace(/^more than/i, "You have more than");
+  const training = /Simphiwe has (more than [^.]+? years of experience in ICT training at [^.]+\.)/i.exec(notes)?.[1]?.replace(/^more than/i, "I have more than");
   const identity = cleanFact(/LinkedIn positioning has included:\s*\n\s*"([^\"]+)"/i.exec(notes)?.[1]);
   const philosophy = cleanFact(/(?:A recurring philosophy in his systems work is:\s*\n\s*\*\*([^*]+)\*\*)/i.exec(notes)?.[1]);
-  const interests = [
-    "ICT infrastructure and systems management",
-    "software development and Python automation",
-    "AI applications and digital transformation",
-    "business process automation",
-    "educational technology, coding and robotics education",
-    "systems architecture and creative technology",
-  ].filter((item) => notes.toLowerCase().includes(item.split(/[, ]/)[0].toLowerCase()));
+  const education = [];
+  if (/Cisco CyberOps Associate\s*[–-]\s*achieved in 2021/i.test(notes)) education.push("Cisco CyberOps Associate (2021)");
+  if (/HTML Essentials\s*[–-]\s*completed in 2025/i.test(notes)) education.push("HTML Essentials (2025)");
+  if (/CSS Essentials\s*[–-]\s*completed in 2025/i.test(notes)) education.push("CSS Essentials (2025)");
+  const networkingCourses = ["Introduction to Data Science", "Introduction to IoT", "Networking Essentials", "Linux Essentials", "IT Essentials", "Cybersecurity Essentials", "Python Programming Essentials"].filter((course) => notes.includes(course));
+  const technologies = ["Python", "JavaScript", "Java", "Git", "GitHub", "HTML", "CSS", "PySide6", "SQLAlchemy", "Alembic", "PostgreSQL", "Supabase", "Render", "Prisma", "Node.js", "React", "TypeScript"].filter((technology) => notes.toLowerCase().includes(technology.toLowerCase()));
   const projectOptions = [
-    [/STEPUP PLATFORM/i, "StepUp group activity platform"],
-    [/MAMS|Mntambo Asset Management System/i, "Mntambo asset management system"],
-    [/Employee Sign-in System/i, "employee sign-in system"],
-    [/ISO and SHEQ Document Processing Automation/i, "ISO and SHEQ document-processing automation"],
-    [/Mntambo Website and LMS/i, "Mntambo website and learning platform"],
-    [/HR AI Assistant/i, "HR AI assistant concept"],
-    [/Tender document automation/i, "tender-document automation"],
-    [/Business Operating System \(BOS\)/i, "Business Operating System"],
+    [/STEPUP PLATFORM/i, "StepUp, a group activity and exercise challenge platform"],
+    [/MAMS|Mntambo Asset Management System/i, "Mntambo Asset Management System, an offline Windows app using PySide6, SQLAlchemy and Alembic"],
+    [/Employee Sign-in System/i, "an employee sign-in and attendance system using Python, GitHub, Render and Supabase"],
+    [/ISO and SHEQ Document Processing Automation/i, "Python automation for ISO and SHEQ document processing"],
+    [/Mntambo Website and LMS/i, "a Mntambo website and custom branded learning management system"],
+    [/HR AI Assistant/i, "an HR AI assistant concept"],
+    [/Tender document automation/i, "tender document change automation"],
+    [/Business Operating System \(BOS\)/i, "a Notion-based Business Operating System"],
   ];
   const projects = projectOptions.filter(([pattern]) => pattern.test(notes)).map(([, label]) => label);
-  const lines = [`You are ${name}${location ? `, based in ${location}` : ""}.`];
-  if (currentRole) lines.push(`Your saved profile lists your current position as ${currentRole}.`);
+  const lines = [`I’m ${name}${location ? `, based in ${location}` : ""}${creativeIdentity ? `, and I also use the creative identity ${creativeIdentity}` : ""}.`];
+  if (currentRole) lines.push(`I currently work as ${currentRole} at Mntambo Safety Services and Construction, where I lead or contribute to IT systems, software, process automation, infrastructure planning, websites, employee systems, document processing and AI adoption.`);
   if (training) lines.push(training);
-  if (identity) lines.push(`Your professional positioning is: “${identity}.”`);
-  if (interests.length) lines.push(`Your interests span ${interests.join(", ")}.`);
-  if (philosophy) lines.push(`A principle you return to is “${philosophy}.”`);
-  if (projects.length) lines.push(`Projects and systems in your notes include ${projects.join(", ")}.`);
-  lines.push("Your saved profile does not list a specific degree or formal qualification, so I won’t infer one.");
-  return `WHAT I KNOW ABOUT YOU\n\n${lines.join(" ")}`;
+  if (/BrightStone Education/i.test(notes)) lines.push("Previously, I worked as a Coding and Robotics Coordinator at BrightStone Education, planning school programmes, competitions, teacher engagement and practical learning activities.");
+  if (/ThinkShift/i.test(notes)) lines.push("I’m also described as a freelance Coding and Robotics coach on standby for ThinkShift; I’ve delivered programmes and robotics competitions across South Africa.");
+  if (identity) lines.push(`My professional positioning is “${identity}.”`);
+  if (education.length) lines.push(`My recorded certifications include ${education.join(", ")}.`);
+  if (networkingCourses.length) lines.push(`My Cisco Networking Academy learning includes ${networkingCourses.join(", ")}.`);
+  if (technologies.length) lines.push(`I use or study ${technologies.join(", ")}.`);
+  lines.push("My experience also includes helping colleagues with Microsoft 365 questions and tasks; I don’t present that as formal Microsoft 365 administration.");
+  lines.push("I’m interested in software engineering, AI and LLM applications, workflow and document automation, digital transformation, systems architecture, educational technology, curriculum development, coding and robotics, and the connection between education and work.");
+  if (projects.length) lines.push(`The projects I’m building or exploring include ${projects.join("; ")}.`);
+  if (philosophy) lines.push(`A principle I return to is “${philosophy}.”`);
+  lines.push("My saved profile records certifications and ongoing technical learning, but no degree, so I don’t claim one.");
+  return `ABOUT ME\n\n${lines.join(" ")}`;
 }
 
 function buildInterviewBackgroundReply(memories) {
+  const notes = memories.map((memory) => String(memory?.text || "")).join("\n\n");
+  const role = /^\s*\*{0,2}\s*Current position\s*:\s*\*{0,2}\s*(.+?)\s*$/im.exec(notes)?.[1]?.replace(/[.!?\s]+$/g, "");
   for (const memory of memories) {
     const text = typeof memory?.text === "string" ? memory.text : "";
     const experience = /\bhas\s+(?:(more than|over|at least)\s+)?([a-z0-9-]+)\s+years?\s+of experience in\s+([^.\r\n]+)\./i.exec(text);
@@ -264,12 +296,13 @@ function buildInterviewBackgroundReply(memories) {
     const duration = `${experience[1] ? `${experience[1]} ` : ""}${experience[2]} years`;
     const place = focus.length > 1 ? ` at ${focus.slice(1).join(" at ").trim()}` : "";
     const includes = /\b(?:his|her) experience includes\s+([^.\r\n]+)\./i.exec(text)?.[1];
-    const firstSentence = `I have ${duration} of experience in ${focus[0].trim()}${place}.`;
-    const secondSentence = includes
-      ? `My experience includes ${includes.replace(/,\s*and\s+/i, " and ")}.`
-      : "I can share more about the work behind that experience and how it relates to this role.";
-    const sourceText = [experience[0], includes ? `His experience includes ${includes}.` : ""].filter(Boolean).join("\n");
-    return { answer: `SUGGESTED REPLY\n\n${firstSentence} ${secondSentence}`, sourceText, createdAt: memory.createdAt || "" };
+    const sentences = [];
+    if (role) sentences.push(`I currently work as ${role} at Mntambo Safety Services and Construction, focusing on IT systems, software and process improvement.`);
+    sentences.push(`I also have ${duration} of experience in ${focus[0].trim()}${place}${includes ? `, including ${includes.replace(/,\s*and\s+/i, " and ")}` : ""}.`);
+    if (/BrightStone Education/i.test(notes)) sentences.push("Earlier, I coordinated Coding and Robotics education at BrightStone Education and have also delivered robotics programmes and competitions across South Africa with ThinkShift.");
+    sentences.push("I’m now developing further in software engineering and practical AI, while building systems that improve business processes and education.");
+    const sourceText = [experience[0], includes ? `His experience includes ${includes}.` : "", role ? `Current position: ${role}.` : ""].filter(Boolean).join("\n");
+    return { answer: `SUGGESTED REPLY\n\n${sentences.join(" ")}`, sourceText, createdAt: memory.createdAt || "" };
   }
   return "";
 }
@@ -336,7 +369,7 @@ app.get("/api/status", async (_request, response) => {
       body: JSON.stringify({ model, prompt: "", stream: false, keep_alive: "30m", options: { num_ctx: 4096, num_predict: 1 } }),
     }).then((result) => { modelWarm = result.ok; }).catch(() => {}).finally(() => { modelWarmup = undefined; });
   }
-  response.json({ speech: Boolean(recognizer), speakerRecognition: Boolean(speakerExtractor), speakerEnrolled: Boolean(speakerManager?.contains("you")), ollama, ollamaStarting: !ollama && Boolean(ollamaProcess), ollamaStartError, modelLoaded, visionModelLoaded, warming: Boolean(modelWarmup), model, visionModel });
+  response.json({ speech: Boolean(recognizer), whisperRefinement: Boolean(whisperRecognizer), speakerRecognition: Boolean(speakerExtractor), speakerEnrolled: Boolean(speakerManager?.contains("you")), ollama, ollamaStarting: !ollama && Boolean(ollamaProcess), ollamaStartError, modelLoaded, visionModelLoaded, warming: Boolean(modelWarmup), model, visionModel });
 });
 app.get("/api/voice/status", (_request, response) => {
   response.json({ available: Boolean(speakerExtractor), enrolled: Boolean(speakerManager?.contains("you")) });
@@ -476,18 +509,18 @@ app.post("/api/chat", async (request, response) => {
   const question = String(request.body?.question || "").trim().slice(0, 4000);
   if (!question) return response.status(400).json({ error: "Ask a question first." });
   if (modelWarmup) await modelWarmup;
+  const liveMeeting = request.body?.liveMeeting === true;
   const memories = await readMemories();
-  const recentTranscript = String(request.body?.transcript || "").slice(-5000);
-  const history = Array.isArray(request.body?.history)
+  const recentTranscript = String(request.body?.transcript || "").slice(liveMeeting ? -600 : -5000);
+  const history = !liveMeeting && Array.isArray(request.body?.history)
     ? request.body.history.slice(-6).map(({ role, content }) => ({
       role: role === "assistant" ? "assistant" : "user",
       content: String(content || "").slice(0, 1800),
     }))
     : [];
-  const liveMeeting = request.body?.liveMeeting === true;
   const normalizedQuestion = question.replace(/[.!?？\s]+$/g, "").toLowerCase();
   const nameQuestion = /^(?:what(?: is|'s) my name|do you know my name)$/.test(normalizedQuestion);
-  const identityQuestion = /^(?:who am i(?: really)?|who is simphiwe(?: phiri)?|tell me about myself|tell me who i am|what do you know about me|describe me|give me (?:my )?profile|what is my profile|what do i do)$/.test(normalizedQuestion);
+  const identityQuestion = /^(?:who am i(?: really)?|who are you|who is simphiwe(?: phiri)?|tell me about myself|tell me who i am|what do you know about me|describe me|give me (?:my )?profile|what is my profile|what do (?:i|you) do)$/.test(normalizedQuestion);
   const backgroundQuestion = /\b(?:walk me (?:through|to) (?:your|my) background|tell (?:me|us) about (?:your|my) background|what brought you to this point(?: in your career)?|tell me about yourself|your (?:professional )?background|your (?:career|professional) experience)\b/i.test(question);
   const retrievalQuery = identityQuestion
     ? "name location personal profile professional background current role experience education skills interests projects values preferences"
@@ -495,17 +528,19 @@ app.post("/api/chat", async (request, response) => {
     ? `${question}\nprofessional experience education skills current role ICT training`
     : `${question}\n${recentTranscript.slice(-1600)}`;
   const relevantKnowledge = await retrieveKnowledge(memories, retrievalQuery, {
-    includeEarlierAnswers: !backgroundQuestion && !identityQuestion,
-    includeArchivedHistory: !backgroundQuestion && !identityQuestion,
-    maxSources: identityQuestion ? 16 : backgroundQuestion ? 5 : undefined,
+    includeEarlierAnswers: !liveMeeting && !backgroundQuestion && !identityQuestion,
+    includeArchivedHistory: !liveMeeting && !backgroundQuestion && !identityQuestion,
+    maxSources: identityQuestion ? 16 : backgroundQuestion ? 5 : liveMeeting ? 3 : undefined,
   });
   const rememberedName = nameQuestion ? extractRememberedName(memories) : undefined;
   if (rememberedName) {
-    sendDirectAnswer(response, `Your name is ${rememberedName.name}.`, [{ source: "Saved note", createdAt: rememberedName.createdAt, text: `Name: ${rememberedName.name}` }], requestStartedAt);
+    sendDirectAnswer(response, `My name is ${rememberedName.name}.`, [{ source: "Saved note", createdAt: rememberedName.createdAt, text: `Name: ${rememberedName.name}` }], requestStartedAt);
     return;
   }
   if (identityQuestion) {
-    const identityReply = buildIdentityReply(memories);
+    const identityReply = liveMeeting
+      ? buildInterviewBackgroundReply(memories)?.answer || buildIdentityReply(memories)
+      : buildIdentityReply(memories);
     sendDirectAnswer(response, identityReply, relevantKnowledge.sources, requestStartedAt);
     return;
   }
@@ -544,7 +579,7 @@ app.post("/api/chat", async (request, response) => {
     const upstream = await fetch("http://127.0.0.1:11434/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: requestModel, messages, stream: true, keep_alive: image ? "0" : "30m", options: { temperature: 0.25, num_ctx: 4096, num_predict: backgroundQuestion ? 240 : liveMeeting ? 160 : 256 } }),
+      body: JSON.stringify({ model: requestModel, messages, stream: true, keep_alive: image ? "0" : "30m", options: { temperature: 0.25, num_ctx: liveMeeting ? 2048 : 4096, num_predict: backgroundQuestion ? 240 : liveMeeting ? 96 : 256 } }),
     });
     if (!upstream.ok) {
       const detail = await upstream.text();
@@ -626,19 +661,41 @@ wss.on("connection", (ws) => {
     if (bytes.byteLength % 4) return;
     const samples = new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
     stream.acceptWaveform({ samples, sampleRate: 16000 });
-    if (speakerExtractor) {
+    if (speakerExtractor || whisperRecognizer) {
       utteranceChunks.push(samples);
       utteranceSampleCount += samples.length;
     }
     while (recognizer.isReady(stream)) recognizer.decode(stream);
     const result = recognizer.getResult(stream);
     const endpoint = recognizer.isEndpoint(stream);
-    if (result.text) {
-      const message = { type: endpoint ? "final" : "partial", text: result.text };
-      if (endpoint && utteranceSampleCount) message.speaker = identifySpeaker(utteranceChunks, utteranceSampleCount, source, otherSpeakers);
-      ws.send(JSON.stringify(message));
-    }
+    if (result.text && !endpoint) ws.send(JSON.stringify({ type: "partial", text: result.text }));
     if (endpoint) {
+      const rawText = result.text;
+      const chunks = utteranceChunks;
+      const sampleCount = utteranceSampleCount;
+      const speaker = sampleCount ? identifySpeaker(chunks, sampleCount, source, otherSpeakers) : "unknown";
+      if (rawText) {
+        const sendFinal = (text) => {
+          if (ws.readyState !== 1) return;
+          ws.send(JSON.stringify({ type: "final", text: text || rawText, speaker }));
+        };
+        if (whisperRecognizer && sampleCount >= 16000) {
+          const refinement = whisperQueue.then(async () => {
+            const samples = new Float32Array(sampleCount);
+            let offset = 0;
+            for (const chunk of chunks) {
+              samples.set(chunk, offset);
+              offset += chunk.length;
+            }
+            const whisperStream = whisperRecognizer.createStream();
+            whisperStream.acceptWaveform({ samples, sampleRate: 16000 });
+            const refined = await whisperRecognizer.decodeAsync(whisperStream);
+            return String(refined.text || "").trim();
+          });
+          whisperQueue = refinement.catch(() => "");
+          void refinement.then((text) => sendFinal(text || rawText)).catch(() => sendFinal(rawText));
+        } else sendFinal(rawText);
+      }
       recognizer.reset(stream);
       utteranceChunks = [];
       utteranceSampleCount = 0;

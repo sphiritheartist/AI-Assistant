@@ -6,7 +6,7 @@ Sightline is a local conversation copilot. It streams microphone audio to a loca
 
 1. Install Node.js 22 or later and [Ollama](https://ollama.com/download).
 2. Open a terminal in this folder and run `ollama pull qwen2.5:1.5b` if it is missing. For optional screen questions, also run `ollama pull gemma3:4b`. Sightline starts the local `ollama serve` process automatically when it cannot find a running server and the Ollama CLI is available on PATH.
-3. Run `.\setup-model.ps1` to download the improved local English streaming speech model and the small speaker model. The speech release archive is about 500 MB; the installed int8 speech model uses about 190 MB and speaker recognition adds about 40 MB.
+3. Run `.\setup-model.ps1` to download the local streaming speech model, English Whisper refinement model and small speaker model. The streaming model archive is about 500 MB; Whisper adds a one-time download of about 160 MB. Sightline uses Whisper locally to refine each completed transcript while the streaming model supplies immediate partial text.
 4. Run `npm install`, then `npm start`.
 5. Open `http://127.0.0.1:3000`. Allow microphone access when you select **Start listening**.
 
@@ -31,7 +31,7 @@ Sightline automatically answers detected questions and meeting prompts while it 
 ## Local model details
 
 - Chat: Ollama `qwen2.5:1.5b` (about 1 GB) for quicker live replies. Screen questions optionally use `gemma3:4b` (about 3.4 GB), only when the question calls for visual analysis; it unloads after each visual response. The app warms the chat model when opened, keeps it loaded for 30 minutes after use, and limits chat context to 4K tokens.
-- Live transcription: sherpa-onnx streaming Zipformer, using an English model trained on LibriSpeech and GigaSpeech. Its int8 model runs locally on CPU; the larger model takes more disk than the previous 20M version.
+- Live transcription: sherpa-onnx streaming Zipformer provides immediate partial text. A local int8 Whisper Base English model then refines completed utterances and adds punctuation. Both run locally on CPU, without an API key; final transcript delivery waits for that refinement.
 - Speaker recognition: sherpa-onnx NeMo TitaNet small. It compares each completed utterance with the locally enrolled voice profile; it does not store the enrollment audio.
 - Spoken answers use the browser’s available speech synthesis voice.
 - No API key or cloud model account is used. The one-time model downloads need internet access; inference works locally afterward.

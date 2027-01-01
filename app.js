@@ -389,7 +389,9 @@ async function toggleCamera() {
   }
   cameraButton.disabled = true;
   try {
-      cameraStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 1, max: 2 } }, audio: true });
+    cameraStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    const screenTrack = cameraStream.getVideoTracks()[0];
+    if (screenTrack) void screenTrack.applyConstraints({ frameRate: { ideal: 1 } }).catch(() => {});
     const sharedAudioTrack = cameraStream.getAudioTracks()[0];
     if (sharedAudioTrack && audioContext && processor) {
       sharedAudioSocket = new WebSocket(`ws://${location.host}/asr`);
@@ -416,7 +418,7 @@ async function toggleCamera() {
     cameraPreview.srcObject = cameraStream;
     await cameraPreview.play();
     cameraFrame.classList.add("video-active");
-    cameraStream.getVideoTracks()[0]?.addEventListener("ended", releaseCamera, { once: true });
+    screenTrack?.addEventListener("ended", releaseCamera, { once: true });
     cameraButton.querySelector("span:last-child").textContent = "Stop sharing";
     cameraStateText.textContent = sharedAudioTrack ? "Screen + computer audio · local only" : "Screen shared · local only";
     stageHint.textContent = sharedAudioTrack

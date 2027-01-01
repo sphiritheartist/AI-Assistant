@@ -55,6 +55,7 @@ function startBackend() {
     const modelDir = packaged
       ? path.join(process.resourcesPath, "models", "sherpa-onnx-streaming-zipformer-en-2023-06-21")
       : path.join(root, "models", "sherpa-onnx-streaming-zipformer-en-2023-06-21");
+    const whisperModelDir = path.join(packaged ? process.resourcesPath : root, "models", "sherpa-onnx-whisper-base.en");
     const speakerModelPath = path.join(packaged ? process.resourcesPath : root, "models", "speaker", "nemo_en_titanet_small.onnx");
     const dataDir = packaged ? path.join(app.getPath("userData"), "data") : path.join(root, "data");
     const appRoot = app.getAppPath();
@@ -79,6 +80,7 @@ function startBackend() {
         PORT: "0",
         SIGHTLINE_APP_ROOT: appRoot,
         SHERPA_MODEL_DIR: modelDir,
+        SHERPA_WHISPER_MODEL_DIR: whisperModelDir,
         SHERPA_SPEAKER_MODEL_PATH: speakerModelPath,
         SIGHTLINE_DATA_DIR: dataDir,
       },
