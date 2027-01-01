@@ -130,7 +130,7 @@ async function createWindow() {
   mainWindow.setAlwaysOnTop(true);
   mainWindow.setContentProtection(true);
   session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
-    if (!mainWindow || request.securityOrigin !== `http://127.0.0.1:${backendPort}` || !request.userGesture) {
+    if (!mainWindow || request.securityOrigin !== `http://127.0.0.1:${backendPort}`) {
       callback(null);
       return;
     }

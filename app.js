@@ -233,8 +233,8 @@ function soundsLikeQuestion(text) {
     || /^(?:what about|how about|any thoughts|any feedback|any concerns|quick thoughts|thoughts on|feedback on|your take|your view|your opinion|can you weigh in|can i get your|could i get your|does anyone|can someone|would anyone|tell me|explain|describe|i wonder|i'd like your|i would like your|i'd love to hear|do you know|can you tell me|could you explain)\b/i.test(value);
 }
 
-function queueAnswer(question, showQuestion = true) {
-  answerQueue = answerQueue.then(() => askSightline(question, showQuestion)).catch(() => {});
+function queueAnswer(question, showQuestion = true, liveMeeting = false) {
+  answerQueue = answerQueue.then(() => askSightline(question, showQuestion, liveMeeting)).catch(() => {});
 }
 
 function onAudio(data) {
@@ -291,7 +291,7 @@ function onAudio(data) {
     } else if (query && explicitlyAddressed) {
       pendingMeetingQuestionUntil = 0;
       answeringMeetingUntil = 0;
-      queueAnswer(query, false);
+      queueAnswer(query, false, false);
     } else {
       const now = Date.now();
       if (speaker !== "you" && speaker !== "unknown" && meetingPrompt) pendingMeetingQuestionUntil = now + 45000;
@@ -302,7 +302,7 @@ function onAudio(data) {
       } else if (speaker === "you" && now < answeringMeetingUntil) {
         // Keep the rest of the user's answer from being treated as a follow-up question.
       } else if (meetingPrompt) {
-        queueAnswer(text, false);
+        queueAnswer(text, false, true);
       }
     }
   }
@@ -389,7 +389,7 @@ async function toggleCamera() {
   }
   cameraButton.disabled = true;
   try {
-    cameraStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 1, max: 2 } }, audio: true });
+      cameraStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 1, max: 2 } }, audio: true });
     const sharedAudioTrack = cameraStream.getAudioTracks()[0];
     if (sharedAudioTrack && audioContext && processor) {
       sharedAudioSocket = new WebSocket(`ws://${location.host}/asr`);
@@ -424,7 +424,10 @@ async function toggleCamera() {
       : "Your screen stays local. Ask a visual question when you want Sightline to inspect it.";
   } catch (error) {
     if (cameraStream) releaseCamera();
-    showError(error.name === "NotAllowedError" ? "Screen sharing was cancelled or blocked. Allow screen sharing in browser settings, then try again." : "Could not start screen sharing.");
+    const reason = error.message ? ` ${error.message}` : "";
+    showError(error.name === "NotAllowedError"
+      ? `Screen sharing was cancelled or blocked. Allow screen sharing in app settings, then try again.${reason}`
+      : `Could not start screen sharing (${error.name || "unknown error"}).${reason}`);
   } finally {
     cameraButton.disabled = false;
   }
@@ -481,7 +484,7 @@ function prefersScreenText(question) {
   return /\b(?:read|transcribe|extract (?:the )?text|what does (?:this|it) say|what(?:'s| is) written|summari[sz]e (?:this|the) (?:document|page|slide|screen)|answer (?:the )?questions? from (?:this|the) (?:document|slide|page))\b/i.test(question);
 }
 
-async function askSightline(question, showQuestion = true) {
+async function askSightline(question, showQuestion = true, liveMeeting = false) {
   const trimmed = question.trim();
   if (!trimmed) return;
   thinking = true;
@@ -510,7 +513,7 @@ async function askSightline(question, showQuestion = true) {
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question: trimmed, transcript: liveTranscript, history, image, screenText }),
+      body: JSON.stringify({ question: trimmed, transcript: liveTranscript, history, image, screenText, liveMeeting }),
     });
     if (!response.ok) {
       const error = await response.json();
@@ -774,7 +777,7 @@ function stopListening() {
   startButton.disabled = false;
   voiceEnrollButton.disabled = false;
   stopButton.disabled = true;
-  cameraButton.disabled = true;
+  cameraButton.disabled = false;
   releaseCamera();
 }
 

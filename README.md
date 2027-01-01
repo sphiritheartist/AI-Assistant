@@ -18,9 +18,9 @@ The desktop window stays above other apps. Press **Alt+Shift+C** or select **Com
 
 ### Retest checklist
 
-1. Install the latest build, open Sightline, and confirm your saved notes and voice enrollment are present.
-2. Select **Start listening**. In a meeting or mock interview, select **Share screen** and include computer audio if the Windows picker offers it.
-3. Wait for a question. Sightline should show the speaker/transcript and a short **Suggested reply** without pressing **Ask**. Speak an answer and check that the enrolled voice is labeled **You** rather than triggering another response.
+1. Install the latest build and import your backup if the desktop app has no saved notes. Ask **Who am I?** and check that Sightline summarizes your profile and projects instead of returning only your name or one detail.
+2. Select **Share screen** before or after starting audio. Check that the Windows source picker opens and that the shared screen appears in Sightline. Then select **Start listening**. If available, include computer audio in the share.
+3. Wait for a question. Sightline should show the speaker/transcript and a concise **Suggested reply** without pressing **Ask**. Speak an answer and check that the enrolled voice is labeled **You** rather than triggering another response.
 4. Select **Compact overlay** or press **Alt+Shift+C**. Check that the answer remains readable above the meeting window. Press **Alt+Shift+S** to hide and restore Sightline.
 5. Share a slide with readable text and ask “read this” or “summarize this slide”; Sightline should use local OCR and the fast chat model. Then ask about a chart or diagram; that visual analysis uses the optional local `gemma3:4b` model.
 
